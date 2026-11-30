@@ -635,6 +635,7 @@ async function vClientes(v) {
   const yo = await base(); v.innerHTML = '';
   const filas = await call('GET', '/clientes');
   const ej = yo.puede_asignar ? await call('GET', '/ejecutivos') : [];
+  if (typeof cardsAcciones === 'function') cardsAcciones(el('button', { class: 'btn', onclick: () => dlgMasivo(filas) }, 'Alta masiva de contactos'));
   v.append(nota('', 'Cada unidad de negocio es un grupo de cliente de POS (aquí están todas). Por cada una asignas a su Ejecutivo Comercial y das de alta a las personas que entran al portal; al pedir una solicitud eligen bajo cuál de sus afiliaciones o razones sociales va. Entran con «Entrar con Google» usando el correo que registres; sus solicitudes ya salen con eso predefinido y solo llenan lo demás.'));
   v.append(panel('', tableWrap(['Unidad de negocio (grupo de cliente)', 'Portal', 'Ejecutivo Comercial', 'Afiliaciones', 'Contactos', 'Abiertas', ''], filas.map(c => { const r = [`<b>${esc(c.nombre)}</b>`, c.portal ? badge('ok', 'Activo') : badge('neutral', 'Sin activar'), c.ejecutivo ? esc(c.ejecutivo) : '<span class="muted">Sin asignar</span>', { num: c.unidades }, { num: c.contactos }, { num: c.abiertas }, '']; r._onclick = () => dlgCliente(c, ej, yo); return r; }), { empty: 'No hay clientes.' })));
 }
@@ -685,6 +686,53 @@ async function dlgCliente(c, ejecutivos, yo, tab) {
       el('div', { style: 'margin-top:8px' }, acceso.nodo), el('div', { style: 'margin-top:10px' }, add));
   }
   modal(c.nombre, el('div', {}, tabs, cuerpo), pie, true);
+}
+/* ---------- Alta masiva de contactos: varias personas × varias unidades de negocio ---------- */
+// Cada línea: correo, nombre, puesto, teléfono (en cualquier orden, separados por coma, tabulador o punto y coma; sirve pegar desde Excel).
+function leerPersonas(texto) {
+  const MAIL = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
+  return String(texto || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(l => {
+    const celdas = l.split(/\t|;|,/).map(x => x.trim()).filter(Boolean);
+    const email = (celdas.find(x => MAIL.test(x)) || '').toLowerCase();
+    const resto = celdas.filter(x => x.toLowerCase() !== email);
+    const tel = resto.find(x => /^[\d\s()+\-.ext]{7,}$/i.test(x) && /\d{7}/.test(x.replace(/\D/g, '')));
+    const demas = resto.filter(x => x !== tel);
+    return { linea: l, email, nombre: demas[0] || '', puesto: demas[1] || '', telefono: tel || '', ok: !!email && !!demas[0] };
+  });
+}
+function dlgMasivo(filas) {
+  const tipo = el('select', { id: 'scmTipo' }, el('option', { value: 'cliente' }, 'Cliente (externo)'), el('option', { value: 'account_manager' }, 'Account manager (uso interno)'));
+  const txt = el('textarea', { id: 'scmPersonas', rows: 6, style: 'width:100%;font-family:ui-monospace,Menlo,monospace;font-size:12px', placeholder: 'ana.perez@cliente.com, Ana Pérez, Gerente de Finanzas, 5512345678\nluis@cliente.com, Luis Ramos' });
+  const resumenP = el('div', { class: 'req-note', style: 'margin:4px 0 0' });
+  const busca = el('input', { id: 'scmBusca', type: 'search', placeholder: 'Buscar unidad de negocio…', 'aria-label': 'Buscar unidad de negocio', style: 'flex:1 1 200px;min-width:0' });
+  const sel = new Set(); const cuenta = el('span', { class: 'muted', style: 'font-size:12px' });
+  const lista = el('div', { style: 'display:flex;flex-direction:column;gap:2px;max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:6px 8px;margin-top:8px' });
+  const casillas = filas.map(c => { const ch = el('input', { type: 'checkbox', style: 'flex:none;min-width:0;width:16px' }); ch.addEventListener('change', () => { ch.checked ? sel.add(c.id_grupo) : sel.delete(c.id_grupo); pinta(); });
+    const row = el('label', { class: 'chk', style: 'padding:3px 2px' }, ch, ' ' + c.nombre); lista.append(row); return { c, ch, row }; });
+  const visibles = () => casillas.filter(x => x.row.style.display !== 'none');
+  const pinta = () => { cuenta.textContent = `${sel.size} de ${filas.length} unidades elegidas`; casillas.forEach(x => { x.ch.checked = sel.has(x.c.id_grupo); }); const p = leerPersonas(txt.value); const bien = p.filter(x => x.ok).length, mal = p.length - bien; resumenP.innerHTML = p.length ? `<b>${bien}</b> persona(s) lista(s)` + (mal ? ` · <span style="color:var(--danger,#dc2626)">${mal} línea(s) sin correo o sin nombre</span>` : '') : 'Una persona por línea.'; reg.disabled = !bien || !sel.size; reg.textContent = bien && sel.size ? `Registrar ${bien} persona(s) en ${sel.size} unidad(es)` : 'Registrar'; };
+  busca.addEventListener('input', () => { const q = busca.value.trim().toLowerCase(); casillas.forEach(x => { x.row.style.display = !q || x.c.nombre.toLowerCase().includes(q) ? '' : 'none'; }); });
+  txt.addEventListener('input', pinta);
+  const todas = el('button', { class: 'btn secondary sm', type: 'button', onclick: () => { visibles().forEach(x => sel.add(x.c.id_grupo)); pinta(); } }, 'Marcar las visibles');
+  const ninguna = el('button', { class: 'btn ghost sm', type: 'button', onclick: () => { sel.clear(); pinta(); } }, 'Quitar todas');
+  const salida = el('div', { style: 'margin-top:10px' });
+  const reg = el('button', { class: 'btn', onclick: async () => {
+    const personas = leerPersonas(txt.value).filter(x => x.ok); reg.disabled = true;
+    try {
+      const r = await call('POST', '/contactos/masivo', { tipo: tipo.value, grupos: [...sel], contactos: personas.map(({ nombre, email, puesto, telefono }) => ({ nombre, email, puesto, telefono })) });
+      salida.innerHTML = ''; salida.append(nota(r.errores.length ? 'warn' : 'ok', `${r.altas} alta(s) hechas: ${r.personas} persona(s) × ${r.unidades} unidad(es).` + (r.errores.length ? ` ${r.errores.length} con problema:` : ' Se les avisó por correo.')));
+      if (r.errores.length) salida.append(el('ul', { style: 'margin:6px 0 0 18px;font-size:12px' }, ...r.errores.slice(0, 30).map(e => el('li', {}, `${e.email || '(sin correo)'}${e.grupo ? ' · ' + e.grupo : ''}: ${e.mensaje}`))));
+      toast('Alta masiva terminada', r.errores.length ? '' : 'ok');
+    } catch (e) { falla(e); } reg.disabled = false; pinta();
+  } }, 'Registrar');
+  const cuerpo = el('div', {},
+    el('div', { class: 'req-note', style: 'margin:0 0 10px' }, 'Pega las personas, marca las unidades de negocio donde deben entrar y listo: un mismo correo queda como contacto de todas las que marques, sin duplicar el usuario. Les llega un solo aviso por correo.'),
+    el('div', { class: 'form-grid' }, el('label', { class: 'field' }, 'Tipo de contacto', tipo)),
+    el('label', { class: 'field', style: 'margin-top:10px' }, 'Personas (correo, nombre, puesto y teléfono; se acepta pegar desde Excel)', txt), resumenP,
+    el('h4', { style: 'margin:14px 0 4px' }, 'Unidades de negocio donde tendrán acceso'),
+    el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' }, busca, todas, ninguna, cuenta), lista, salida);
+  modal('Alta masiva de contactos', cuerpo, el('div', { style: 'display:flex;gap:8px;justify-content:flex-end;width:100%' }, el('button', { class: 'btn secondary', onclick: closeModal }, 'Cerrar'), reg), true);
+  pinta();
 }
 // Acceso a unidades de negocio: «todo el cliente» o solo las marcadas.
 function selectorUnidades(un, marcadas) {

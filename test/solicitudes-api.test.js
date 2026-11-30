@@ -278,6 +278,25 @@ test('clientes y contactos: alta de contacto crea el usuario del portal, asignac
   } finally { await cerrar(); }
 });
 
+test('alta masiva de contactos: varias personas en varias unidades de negocio, con errores por persona', async () => {
+  const { pg, api, cerrar } = await arrancar();
+  try {
+    assert.equal((await api('cli', 'POST', '/contactos/masivo', { grupos: [8101], contactos: [{ nombre: 'X', email: 'x@norte.test' }] })).s, 403, 'un cliente no da altas');
+    assert.equal((await api('dir', 'POST', '/contactos/masivo', { grupos: [], contactos: [{ nombre: 'X', email: 'x@norte.test' }] })).s, 400, 'sin unidades');
+    assert.equal((await api('dir', 'POST', '/contactos/masivo', { grupos: [8101], contactos: [] })).s, 400, 'sin personas');
+    const r = await api('dir', 'POST', '/contactos/masivo', { grupos: [8101, 8102, 9999], contactos: [
+      { nombre: 'Laura Mora', email: 'Laura@Norte.test', puesto: 'Finanzas' }, { nombre: 'Mario Paz', email: 'mario@sol.test' },
+      { nombre: 'Interno', email: 'com2@polipay.test' }, { nombre: 'Sin correo', email: 'no-es-correo' }, { nombre: 'Laura otra vez', email: 'laura@norte.test' }] });
+    assert.equal(r.s, 200); assert.equal(r.j.altas, 4, 'Laura y Mario en las 2 unidades'); assert.equal(r.j.unidades, 2); assert.equal(r.j.omitidas, 1, 'la unidad inexistente se omite');
+    assert.equal(r.j.errores.length, 3); assert.ok(r.j.errores.some(e => /interno/i.test(e.mensaje)), 'correo interno no entra como cliente'); assert.ok(r.j.errores.some(e => /repetida/i.test(e.mensaje)));
+    const n = (await pg.query("select count(*)::int n from sc_contactos c join usuarios u on u.id = c.usuario_id where u.email = 'laura@norte.test' and c.activo")).rows[0].n; assert.equal(n, 2, 'un solo usuario, contacto de las dos unidades');
+    assert.equal((await pg.query("select count(*)::int n from usuarios where email = 'laura@norte.test'")).rows[0].n, 1);
+    // el comercial solo puede dar altas en sus unidades (8101)
+    const c = await api('com', 'POST', '/contactos/masivo', { grupos: [8101, 8102], contactos: [{ nombre: 'Rosa', email: 'rosa@norte.test' }] });
+    assert.equal(c.j.altas, 1); assert.equal(c.j.omitidas, 1);
+  } finally { await cerrar(); }
+});
+
 test('archivos del portal: se guardan idénticos byte por byte y el cliente no baja los internos', async () => {
   const { api, subir, cerrar } = await arrancar({ sinCorreo: true });
   try {

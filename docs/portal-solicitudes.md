@@ -66,3 +66,4 @@ Cada cliente (grupo de POS) tiene un Ejecutivo Comercial asignado por la Direcci
 - Pantalla propia para recuperar/mostrar la huella de bitácora y exportar reportes de SLA.
 
 Código: `lib/solicitudes/` (catalogo, flujo, validar, pos, correos, impresion, routes), `db/schema-solicitudes.sql`, `public/solicitudes/ui.js`, pruebas `test/solicitudes-api.test.js`.
+- **Alta masiva de contactos** (Unidades de negocio → botón «Alta masiva de contactos», `POST /api/sc/contactos/masivo`): se pegan varias personas (una por línea: correo, nombre, puesto y teléfono, en cualquier orden; sirve pegar desde Excel) y se marcan las unidades de negocio (con buscador y «Marcar las visibles»). Cada correo queda como contacto de todas las unidades marcadas con un solo usuario y un solo aviso por correo; el comercial solo puede en sus unidades. Devuelve altas hechas y errores por persona/unidad (correo interno, repetido, inválido).
