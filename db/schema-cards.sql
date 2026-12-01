@@ -320,3 +320,25 @@ insert into cards.fondeo_eventos(fondeo_id, actor, tipo, detalle)
 update cards.entidades set beneficiario = 'BECM Servicios de Occidente' where clabe is not null and beneficiario is distinct from 'BECM Servicios de Occidente';
 update cards.fondeos set beneficiario_destino = 'BECM Servicios de Occidente'
   where estatus in ('SOLICITADO', 'POR_ASIGNAR', 'RECHAZADO') and beneficiario_destino is not null and beneficiario_destino is distinct from 'BECM Servicios de Occidente';
+
+-- Contabilidad por calendario (como el Registro contable de POS Settlement): semanas 1-10, 11-17, 18-24 y 25-fin de cada mes, por fecha de depósito.
+-- Una fila por semana ENVIADA (semana 1..4) con las cifras que se mandaron; semana 0 = resumen mensual enviado. Lo demás se calcula al consultar.
+create table if not exists cards.cortes_contables (
+  anio          integer not null,
+  mes           integer not null check (mes between 1 and 12),
+  semana        integer not null check (semana between 0 and 4),
+  periodo_desde date not null,
+  periodo_hasta date not null,
+  fondeos       integer not null default 0,
+  empresas      integer not null default 0,
+  fondeo        numeric not null default 0,
+  comision      numeric not null default 0,
+  iva           numeric not null default 0,
+  total_facturar numeric not null default 0,
+  estado        text not null default 'Enviado',
+  enviado_at    timestamptz,
+  enviado_por   text,
+  enviado_a     text,
+  message_id    text,
+  primary key (anio, mes, semana)
+);

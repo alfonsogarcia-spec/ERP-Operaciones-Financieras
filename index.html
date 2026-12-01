@@ -1519,7 +1519,8 @@ const NAV_CARDS=[
   {id:'cards_estructura',t:'Empresas, UN y tarjetas',ic:'ic_09',cap:'cards_estr_ver'},
   {id:'cards_bancos',t:'Bancos',ic:'ic_12',cap:'cards_estructura'},
   {sec:'Contabilidad',cap:'cards_contabilidad'},
-  {id:'cards_contabilidad',t:'Corte de comisiones',ic:'ic_15',cap:'cards_contabilidad'},
+  {id:'cards_registro',t:'Registro contable',ic:'ic_15',cap:'cards_contabilidad'},
+  {id:'cards_contabilidad',t:'Cortes semanales',ic:'ic_15',cap:'cards_contabilidad'},
   {sec:'Avisos',cap:'cards_estructura'},
   {id:'cards_destinatarios',t:'Destinatarios',ic:'ic_17',cap:'cards_estructura'},
 ];
@@ -1564,7 +1565,7 @@ function renderNav(){
     (curBody || nav).append(link);
   }
 }
-const TITLES={cards_bandeja:['Por asignar','Fondeos esperando que tesorería confirme la asignación del saldo (el CEP es opcional)'],cards_solicitudes:['Mis solicitudes','Solicita fondeos a tus empresas; el CEP del depósito es opcional'],cards_panel:['Polipay Cards Settlement · Panel','Fondeos recibidos, comisión e IVA y pendientes de control'],cards_fondeos:['Fondeos','Solicitudes de fondeo y depósitos recibidos de empresas, unidades de negocio y tarjetas, con su CEP'],cards_estructura:['Empresas, unidades de negocio y tarjetas','Las empresas llevan los datos; sus unidades de negocio y tarjetas (identificadas por el correo del usuario) los heredan'],cards_bancos:['Bancos','Catálogo de bancos de Cards: identifica el banco de cada CLABE y se compara con el CEP'],cards_contabilidad:['Corte de comisiones','Comisiones cobradas más IVA, con la razón social y el RFC a facturar: lo guardado hasta cada corte'],cards_destinatarios:['Destinatarios','A quién se envía cada correo de Cards: nueva solicitud, por asignar, asignado, rechazado y cancelada'],dashboard:['Panel','Resumen del ciclo operativo'],ingesta:['Ingesta de transacciones','Carga del gateway (Excel .xlsx) — el servidor parsea y calcula la fecha de liquidación'],inventario:['Inventario de terminales','Terminales POS activas por grupo de cliente y afiliación, derivado de las transacciones ya ingestadas'],contracargos:['Contracargos','Reporte diario de contracargos a retener'],retenciones:['Retenciones','Retenciones por financiamiento y revenue share aplicadas al monto a dispersar'],cortes:['Cortes y liquidación','Compensación → cuadre → layout SPEI → reporte'],contable:['Registro contable','Ingresos por comisión (tasa pactada + IVA) por producto, por rango de fecha de liquidación'],
+const TITLES={cards_bandeja:['Por asignar','Fondeos esperando que tesorería confirme la asignación del saldo (el CEP es opcional)'],cards_solicitudes:['Mis solicitudes','Solicita fondeos a tus empresas; el CEP del depósito es opcional'],cards_panel:['Polipay Cards Settlement · Panel','Fondeos recibidos, comisión e IVA y pendientes de control'],cards_fondeos:['Fondeos','Solicitudes de fondeo y depósitos recibidos de empresas, unidades de negocio y tarjetas, con su CEP'],cards_estructura:['Empresas, unidades de negocio y tarjetas','Las empresas llevan los datos; sus unidades de negocio y tarjetas (identificadas por el correo del usuario) los heredan'],cards_bancos:['Bancos','Catálogo de bancos de Cards: identifica el banco de cada CLABE y se compara con el CEP'],cards_contabilidad:['Cortes semanales','Semanas del mes (1-10, 11-17, 18-24, 25-fin) por fecha de depósito: comisión más IVA a facturar, con envío a contabilidad'],cards_registro:['Registro contable','Comisiones cobradas más IVA por rango de fecha de depósito, con filtros y la razón social y el RFC a facturar'],cards_destinatarios:['Destinatarios','A quién se envía cada correo de Cards: nueva solicitud, por asignar, asignado, rechazado y cancelada'],dashboard:['Panel','Resumen del ciclo operativo'],ingesta:['Ingesta de transacciones','Carga del gateway (Excel .xlsx) — el servidor parsea y calcula la fecha de liquidación'],inventario:['Inventario de terminales','Terminales POS activas por grupo de cliente y afiliación, derivado de las transacciones ya ingestadas'],contracargos:['Contracargos','Reporte diario de contracargos a retener'],retenciones:['Retenciones','Retenciones por financiamiento y revenue share aplicadas al monto a dispersar'],cortes:['Cortes y liquidación','Compensación → cuadre → layout SPEI → reporte'],contable:['Registro contable','Ingresos por comisión (tasa pactada + IVA) por producto, por rango de fecha de liquidación'],
 cumplimiento:['PLD y antifraude','KPIs de cumplimiento por grupo de cliente y afiliación — monto procesado, operaciones inusuales, tasa de contracargos, duplicadas y devoluciones sospechosas'],grupos:['Grupos y afiliaciones','Tasas pactadas, costos del adquirente y %banca'],cuentas:['Cuentas de liquidación','CLABE, banco y beneficiario por afiliación'],bancos:['Bancos SPEI','Catálogo nombre → código SPEI'],feriados:['Días feriados','Días inhábiles para el cálculo T+n'],parametros:['Parámetros','IVA, tasas vigentes y desfase/corte por producto'],umbrales:['Parametrización de umbrales','Umbrales de PLD y antifraude que controlan las alertas automáticas y los indicadores de riesgo'],destinatarios:['Destinatarios','Correos que reciben el aviso automático de corte'],adm_usuarios:['Usuarios y accesos','Quién entra a cada sistema (POS Settlement, Tareas Ops y Cards) y con qué rol'],bitacora:['Bitácora','Trazabilidad de acciones'],
 disp_dashboard:['Panel de disputas','KPIs de contracargos, devoluciones y duplicados'],
 disp_chargebacks:['Disputas','Ciclo completo de disputa: 1er contracargo → representación → arbitraje'],
@@ -1618,7 +1619,7 @@ async function render(){renderNav();if(WORKSPACE==='cards')cardsContadores();
   try{await ({...(window.CARTERA_VISTAS||{}),...(window.SC_VISTAS||{}),...(window.INV_VISTAS||{}),dashboard:vDashboard,ingesta:vIngesta,inventario:vInventario,contracargos:vContracargos,retenciones:vRetenciones,cortes:vCortes,contable:vContabilidadCortes,cumplimiento:vCumplimiento,grupos:vGrupos,cuentas:vCuentas,bancos:vBancos,feriados:vFeriados,parametros:vParametros,umbrales:vUmbrales,destinatarios:vDestinatarios,bitacora:vBitacora,
     disp_dashboard:vDashboard,disp_chargebacks:vDispCB,disp_refunds:vDispRefunds,disp_duplicates:vDispDup,disp_merchants:vDispMerchants,disp_reasoncodes:vDispRC,disp_providers:vDispProviders,disp_reports:vDispReports,
     dest_liquidacion:vDestinatariosCorte,dest_liquidacion_cli:vDestinatariosCliente,dest_contabilidad:vDestinatariosContabilidad,dest_disputas:vDestDisputas,dest_alertas:vDestinatariosAlertas,
-    cards_panel:vCardsPanel,cards_fondeos:vCardsFondeos,cards_bandeja:vCardsBandeja,cards_solicitudes:vCardsSolicitudes,cards_estructura:vCardsEstructura,cards_bancos:vCardsBancos,cards_destinatarios:vCardsDestinatarios,cards_contabilidad:vCardsContabilidad,adm_usuarios:vAdmUsuarios,
+    cards_panel:vCardsPanel,cards_fondeos:vCardsFondeos,cards_bandeja:vCardsBandeja,cards_solicitudes:vCardsSolicitudes,cards_estructura:vCardsEstructura,cards_bancos:vCardsBancos,cards_destinatarios:vCardsDestinatarios,cards_contabilidad:vCardsContabilidad,cards_registro:vCardsRegistro,adm_usuarios:vAdmUsuarios,
     tar_mis_rutinas:vTarMisRutinas,tar_mis_tareas:vTarMisTareas,tar_tablero:vTarTablero,tar_emisor:vTarPorProducto,tar_spei:vTarPorProducto,tar_agregador:vTarPorProducto,tar_calendario:vTarCalendario,tar_entregables:vEntregables,tar_reportes:vTarReportes,tar_miembros:vTarMiembros}[VIEW]||vDashboard)(v);}
   catch(e){v.innerHTML='';v.append(el('div',{class:'banner err'},'No se pudo cargar: '+esc(errMsg(e))));}
 }
@@ -6561,7 +6562,7 @@ async function vCardsDestinatarios(v){
       el('div',{class:'dst-cab'},el('h5',{},ev.nombre),el('label',{class:'chk',title:'Enviar este correo'},activo,' Se envía')),
       el('small',{class:'muted'},ev.cuando),res,
       ...(ev.auto===false?[]:[el('div',{class:'dst-sec'},'Recibe automáticamente'),chk('as_'+ev.id,'Quien solicitó','a_solicitante'),chk('at_'+ev.id,'Tesorería Cards (usuarios con ese rol)','a_tesoreria')]),
-      ...(ev.id==='corte'?[el('div',{class:'dst-sec'},'Cuándo se hace'),chk('cp_'+ev.id,'Junto con cada corte de POS Settlement','con_corte_pos')]:[]),
+      ...(ev.id==='corte'?[el('small',{class:'muted'},'Sale solo: cada semana al cerrar (la 4, el último día del mes) y el resumen del mes el día 1. No manda semanas sin movimientos; también se puede enviar a mano en Cortes semanales.')]:[]),
       el('div',{class:'dst-sec'},ev.auto===false?'Se envía a estos correos':'Además, estos correos'),filas,
       el('div',{style:'display:flex;gap:8px;flex-wrap:wrap;margin-top:6px'},
         el('button',{class:'btn ghost sm',type:'button',onclick:()=>editDestinatarioCards(null,ev)},'+ Agregar correo'),
@@ -6626,58 +6627,115 @@ const tablaCorte=(resumen,vacio)=>tableWrap(['Razón social a facturar','RFC',{t
   resumen.map(e=>[`<div class="tt">${esc(e.razon_social||e.empresa)}</div>`,e.rfc?`<span class="mono">${esc(e.rfc)}</span>${e.falta&&e.falta.includes('RFC válido')?' <span class="badge warn">RFC no válido</span>':''}`:'<span class="badge warn">Falta RFC</span>',{num:e.fondeos},{num:mxn(e.comision)},{num:mxn(e.iva)},{num:'<b>'+mxn(e.total)+'</b>'}]),{empty:vacio});
 const cifrasCorte=t=>cards([['Fondeos',t.fondeos||0],['Comisión',mxn(t.comision||0)],['IVA',mxn(t.iva||0)],['Total a facturar',mxn(t.total||0)]]);
 const depositosTxt=t=>!t||!t.deposito_desde?'sin depósitos':(t.deposito_desde===t.deposito_hasta?'depósitos del '+fmtISO(t.deposito_desde):'depósitos del '+fmtISO(t.deposito_desde)+' al '+fmtISO(t.deposito_hasta));
+const MESES_ES=['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
+const errContaCards=e=>e&&e.data&&e.data.mensaje?e.data.mensaje:errMsg(e);
+/* Cortes semanales: igual que «Registro contable · cortes semanales» de POS Settlement (semanas 1-10, 11-17, 18-24, 25-fin, por fecha de depósito). */
 async function vCardsContabilidad(v){
-  const d=await api('GET','/api/cards/contabilidad');
+  const hoy=new Date();
+  if(!vCardsContabilidad._m)vCardsContabilidad._m={y:hoy.getFullYear(),m:hoy.getMonth()+1};
+  const {y,m}=vCardsContabilidad._m;
+  const [d,hist]=await Promise.all([api('GET','/api/cards/contabilidad/mes?y='+y+'&m='+m),api('GET','/api/cards/contabilidad/historico').catch(()=>({cortes:[]}))]);
   const adm=can('cards_contabilidad_adm');
   v.innerHTML='';
-  cardsAcciones(adm&&el('button',{class:'btn',onclick:()=>hacerCorteCards(d)},'Hacer corte'));
-  v.append(el('div',{class:'banner',html:`Igual que el corte de MCEB: al hacer el corte entra <b>todo lo ya guardado</b> (fondeos <b>asignados</b>, con su <b>fecha de depósito</b>) que no esté en otro corte, y se manda a contabilidad con las <b>comisiones más IVA</b> y la <b>razón social y RFC</b> a facturar. Lo que no estaba guardado cae en el <b>siguiente corte</b>. ${d.envio.con_corte_pos?'Se hace <b>junto con cada corte de POS Settlement</b>.':'Está desactivado el corte junto con el de POS: se hace a mano.'} ${d.envio.destinatarios?`Se envía a <b>${d.envio.destinatarios}</b> destinatario(s) “Para”.`:'<b>Aún no hay destinatarios “Para”</b>: agrégalos en Destinatarios.'}`}));
-  const pp=el('div',{class:'panel'});
-  pp.append(el('h3',{},'Por cortar',el('span',{class:'right'},el('span',{class:'muted',style:'font-size:12px'},depositosTxt(d.pendiente.totales)))),cifrasCorte(d.pendiente.totales),tablaCorte(d.pendiente.resumen,'Nada por cortar: todo lo asignado ya entró a un corte.'));
-  v.append(pp);
-  const pc=el('div',{class:'panel'});
-  pc.append(el('h3',{},'Cortes'));
-  const filas=d.cortes.map(c=>{
-    const est=c.estado==='ENVIADO'?`<span class="badge ok">Enviado</span><small class="muted" style="display:block">${c.enviado_at?new Date(c.enviado_at).toLocaleString('es-MX',{dateStyle:'short',timeStyle:'short'}):''}</small>`:'<span class="badge warn">Sin enviar</span>';
-    const r=[`<div class="tt">${esc(fmtISO(c.fecha_corte))}<small>${c.origen==='POS'?'con el corte de POS'+(c.pos_corte_id?' #'+c.pos_corte_id:''):'a mano'}</small></div>`,`<small>${esc(depositosTxt(c.totales))}</small>`,{num:c.totales.empresas||0},{num:mxn(c.totales.comision||0)},{num:mxn(c.totales.iva||0)},{num:'<b>'+mxn(c.totales.total||0)+'</b>'},est];
-    r._onclick=()=>verCorte(c.id,adm);return r;});
-  pc.append(tableWrap(['Corte','Depósitos',{t:'Empresas'},{t:'Comisión'},{t:'IVA'},{t:'Total a facturar'},'Estado'],filas,{empty:'Todavía no hay cortes. El primero se hace con el siguiente corte de POS Settlement o con “Hacer corte”.'}));
-  v.append(pc);
+  const selY=el('select',{id:'ccAnio','aria-label':'Año'});for(let yy=hoy.getFullYear()-2;yy<=hoy.getFullYear()+1;yy++)selY.append(el('option',{value:yy},yy));
+  const selM=el('select',{id:'ccMes','aria-label':'Mes'});MESES_ES.forEach((n,i)=>selM.append(el('option',{value:i+1},n)));
+  selY.value=y;selM.value=m;
+  selY.addEventListener('change',()=>{vCardsContabilidad._m.y=Number(selY.value);render();});
+  selM.addEventListener('change',()=>{vCardsContabilidad._m.m=Number(selM.value);render();});
+  const pad2=n=>String(n).padStart(2,'0'),ult=new Date(y,m,0).getDate();
+  cardsAcciones(
+    el('button',{class:'btn ghost',onclick:()=>descargar(`/api/cards/contabilidad/registro.xlsx?desde=${y}-${pad2(m)}-01&hasta=${y}-${pad2(m)}-${pad2(ult)}`,`registro_contable_cards_${y}-${pad2(m)}.xlsx`).catch(e=>toast(errContaCards(e),'err'))},'⬇ Descargar mes completo'),
+    adm&&el('button',{class:'btn',onclick:async()=>{
+      if(!await confirmar('¿Enviar el resumen de '+MESES_ES[m-1]+' '+y+' a los destinatarios de contabilidad?',{ok:'Enviar',peligro:false,titulo:'Resumen mensual'}))return;
+      try{const r=await withBusy('Enviando resumen mensual…',()=>api('POST','/api/cards/contabilidad/enviar-mensual',{anio:y,mes:m}));toast('Enviado a '+r.destinatarios+' destinatario(s)','ok');render();}catch(e){toast(errContaCards(e),'err');}
+    }},'📧 Enviar resumen mensual'));
+  v.append(el('div',{class:'panel'},el('div',{class:'filters cards-filtros'},selM,selY,el('span',{class:'muted'},'Fecha de depósito (en post fondeo, la del cobro) · solo fondeos ya asignados'))));
+  const t=d.total_mes;
+  v.append(cards([['Comisión del mes',mxn(t.comision),'Cobrada'],['IVA',mxn(t.iva),'Sobre la comisión'],['Fondeo neto',mxn(t.fondeo),t.fondeos+' fondeo(s)'],['A facturar',mxn(t.total_facturar),'Comisión + IVA']]));
+  const pa=el('div',{class:'panel'});
+  pa.append(el('h3',{},'Cortes semanales · '+MESES_ES[m-1]+' '+y));
+  const bad=(e,s)=>({'Enviado':'<span class="badge ok">Enviado</span>','Pendiente':'<span class="badge warn">Pendiente</span>','En curso':'<span class="badge info">En curso</span>','Sin movimientos':'<span class="badge neutral">Sin movimientos</span>'}[e]||'<span class="badge neutral">Aún no cierra</span>');
+  const filas=d.semanas.map(s=>{
+    const ac=el('div',{style:'display:flex;gap:6px;justify-content:flex-end'});
+    if(s.estado!=='Aún no cierra')ac.append(el('button',{class:'btn ghost sm',title:'Descargar el Excel de esta semana',onclick:e=>{e.stopPropagation();descargar(`/api/cards/contabilidad/registro.xlsx?desde=${s.desde}&hasta=${s.hasta}`,`registro_contable_cards_semana_${s.semana}_${s.desde}_a_${s.hasta}.xlsx`).catch(er=>toast(errContaCards(er),'err'));}},'⬇'));
+    if(adm&&s.estado==='Enviado')ac.append(el('button',{class:'btn ghost sm',onclick:e=>{e.stopPropagation();enviarSemanaCards(y,m,s.semana,true);}},'Re-enviar'));
+    else if(adm&&(s.estado==='Pendiente'||s.estado==='En curso'||s.estado==='Sin movimientos'))ac.append(el('button',{class:'btn sm',onclick:e=>{e.stopPropagation();enviarSemanaCards(y,m,s.semana,false);}},'📧 Notificar'));
+    const extra=(s.cambio_despues?`<small class="muted" style="display:block;color:var(--warn,#b45309)" title="Algo se asignó después del envío: la tabla muestra lo enviado">Cambió ${s.cambio_despues>0?'+':''}${mxn(s.cambio_despues)} después</small>`:'')+(s.sin_rfc?`<small class="muted" style="display:block">${s.sin_rfc} empresa(s) sin RFC válido</small>`:'');
+    const r=[`<div class="tt">SEMANA ${s.semana}<small>${s.enviado_at?'Enviado '+new Date(s.enviado_at).toLocaleString('es-MX',{dateStyle:'short',timeStyle:'short'}):'Cierre '+fmtISO(s.hasta)}</small></div>`,esc(s.periodo),
+      {num:s.totales?s.totales.fondeos:'—'},{num:s.totales?mxn(s.totales.comision):'—'},{num:s.totales?mxn(s.totales.iva):'—'},{num:s.totales?'<b>'+mxn(s.totales.total_facturar)+'</b>':'—'},bad(s.estado)+extra,ac];
+    if(s.totales)r._onclick=()=>verSemanaCards(s);return r;});
+  pa.append(tableWrap(['Semana','Periodo',{t:'Fondeos'},{t:'Comisión'},{t:'IVA'},{t:'A facturar'},'Estado',''],filas));
+  v.append(pa);
+  v.append(el('div',{class:'banner',html:'<b>Igual que POS:</b> el sistema envía cada semana al día hábil siguiente de cerrar (la 4, el último día del mes) y el día 1 el resumen del mes anterior, a los correos de <b>Destinatarios · Registro contable</b>'+(d.envio.destinatarios?' ('+d.envio.destinatarios+' “Para”).':'. <b>Todavía no hay ningún “Para”: sin él no se envía.</b> ')+' No manda semanas sin movimientos. Solo cuentan fondeos asignados; si uno se asigna después del envío, la semana muestra el cambio.'}));
+  if(hist.cortes.length){
+    const ph=el('div',{class:'panel'});
+    ph.append(el('h3',{},'Cortes acumulados anteriores',el('span',{class:'right'},el('span',{class:'muted',style:'font-size:12px'},'Ya no se hacen; se conservan para consultarlos'))));
+    ph.append(tableWrap(['Corte','Depósitos',{t:'Empresas'},{t:'Comisión'},{t:'IVA'},{t:'Total a facturar'},'Estado'],hist.cortes.map(c=>{
+      const r=[`<div class="tt">${esc(fmtISO(c.fecha_corte))}<small>${c.origen==='POS'?'con el corte de POS'+(c.pos_corte_id?' #'+c.pos_corte_id:''):'a mano'}</small></div>`,`<small>${esc(depositosTxt(c.totales))}</small>`,{num:c.totales.empresas||0},{num:mxn(c.totales.comision||0)},{num:mxn(c.totales.iva||0)},{num:'<b>'+mxn(c.totales.total||0)+'</b>'},c.estado==='ENVIADO'?'<span class="badge ok">Enviado</span>':'<span class="badge neutral">Sin enviar</span>'];
+      r._onclick=()=>verCorte(c.id);return r;}),{empty:''}));
+    v.append(ph);
+  }
 }
-function hacerCorteCards(d){
-  const hasta=el('input',{id:'ctHasta',type:'date',value:d.hoy,max:d.hoy});
-  const enviar=el('input',{id:'ctEnviar',type:'checkbox'});enviar.checked=d.envio.destinatarios>0;
-  const body=el('div',{},el('div',{class:'banner'},'Entra todo lo asignado y guardado hasta ahora que no esté en otro corte. Ahora hay por cortar: ',el('b',{},(d.pendiente.totales.fondeos||0)+' fondeo(s) · '+mxn(d.pendiente.totales.total||0)+' a facturar'),'.'),
-    fld('Depósitos hasta el',hasta),el('div',{class:'req-note'},'Los depósitos posteriores a esa fecha quedan para el siguiente corte.'),
-    el('label',{class:'chk'},enviar,' Enviarlo por correo a contabilidad ahora'),d.envio.destinatarios?'':el('div',{class:'req-note'},'No hay destinatarios “Para” configurados: se hará el corte pero no se enviará.'));
-  const ok=el('button',{class:'btn',type:'button'},'Hacer corte');
-  ok.onclick=async()=>{ok.disabled=true;try{
-    const r=await api('POST','/api/cards/contabilidad/cortes',{hasta:hasta.value,enviar:enviar.checked});
-    closeModal();
-    if(r.envio&&r.envio.ok)toast('Corte hecho y enviado a '+r.envio.destinatarios+' destinatario(s)','ok');
-    else if(r.envio&&r.envio.error)toast('Corte hecho; no se envió: '+(r.envio.mensaje||r.envio.error),'err');
-    else toast('Corte hecho','ok');
-    render();verCorte(r.id,true);
-  }catch(e){toast(e.data&&e.data.mensaje?e.data.mensaje:errMsg(e),'err');ok.disabled=false;}};
-  modal('Hacer corte de comisiones',body,el('div',{},el('button',{class:'btn secondary',type:'button',onclick:closeModal},'Cancelar'),ok));
+async function enviarSemanaCards(anio,mes,semana,re){
+  if(!await confirmar((re?'¿Re-enviar':'¿Enviar')+' la semana '+semana+' de '+MESES_ES[mes-1]+' '+anio+' a los destinatarios de contabilidad?',{ok:re?'Re-enviar':'Enviar',peligro:false,titulo:'Registro contable'}))return;
+  try{const r=await withBusy('Enviando…',()=>api('POST','/api/cards/contabilidad/enviar',{anio,mes,semana}));toast('Enviado a '+r.destinatarios+' destinatario(s)','ok');render();}catch(e){toast(errContaCards(e),'err');}
 }
-async function verCorte(id,adm){
+// Una semana: a quién se factura (por empresa), con lo que falta de sus datos fiscales.
+async function verSemanaCards(s){
+  let r;try{r=await withBusy('Cargando…',()=>api('GET',`/api/cards/contabilidad/registro?desde=${s.desde}&hasta=${s.hasta}`));}catch(e){toast(errContaCards(e),'err');return;}
+  const body=el('div',{},el('div',{class:'detalle-head'},bad2(s.estado),el('span',{class:'muted'},'Semana '+s.semana+' · '+s.periodo)),cifrasCorte(r.totales),tablaCorte(r.resumen,'Esta semana no tuvo comisiones por facturar.'));
+  if(s.estado==='Enviado')body.append(el('div',{class:'req-note'},'Enviado a: '+(s.enviado_a||'—')+(s.cambio_despues?' · después se asignó algo más ('+mxn(s.cambio_despues)+'): lo que se ve aquí es lo de ahora; lo enviado fue '+mxn(s.totales.total_facturar):'')));
+  modal('Semana '+s.semana+' · '+MESES_ES[Number(s.desde.slice(5,7))-1]+' '+s.desde.slice(0,4),body,el('div',{},el('button',{class:'btn secondary',type:'button',onclick:()=>descargar(`/api/cards/contabilidad/registro.xlsx?desde=${s.desde}&hasta=${s.hasta}`,`registro_contable_cards_semana_${s.semana}_${s.desde}_a_${s.hasta}.xlsx`).catch(e=>toast(errContaCards(e),'err'))},'⬇ Excel'),el('button',{class:'btn secondary',type:'button',onclick:closeModal},'Cerrar')),true);
+}
+const bad2=e=>el('span',{class:'badge '+(e==='Enviado'?'ok':e==='Pendiente'?'warn':'neutral')},e);
+
+/* Registro contable por rango de fecha de depósito, con filtros: igual que «Registro contable» de POS Settlement. */
+async function vCardsRegistro(v){
+  const f=await api('GET','/api/cards/contabilidad/filtros');
+  v.innerHTML='';
+  const hoy=f.hoy,ini=hoy.slice(0,8)+'01';
+  const fFechas=filtroFechas({desde:ini,hasta:hoy,permiteVacio:false,titulo:'Fecha de depósito'});
+  const selEmp=el('select',{id:'crEmpresa','aria-label':'Empresa'},el('option',{value:''},'Todas las empresas'),...f.empresas.map(e=>el('option',{value:e.id},e.nombre)));
+  const selUn=el('select',{id:'crUn','aria-label':'Unidad de negocio'});
+  const selTipo=el('select',{id:'crTipo','aria-label':'Tipo de operación'},el('option',{value:''},'Dispersa y post fondeo'),el('option',{value:'DISPERSA'},'Dispersa'),el('option',{value:'POST_FONDEO'},'Post fondeo'));
+  const selFis=el('select',{id:'crFiscal','aria-label':'Datos fiscales'},el('option',{value:''},'Todos los datos fiscales'),el('option',{value:'incompleto'},'Datos fiscales incompletos'));
+  const pintaUn=()=>{const emp=selEmp.value,prev=selUn.value;selUn.innerHTML='';selUn.append(el('option',{value:''},'Todas las unidades'));f.unidades.filter(u=>!emp||String(u.empresa_id)===emp).forEach(u=>selUn.append(el('option',{value:u.id},emp?u.nombre:u.nombre+' · '+u.empresa)));if([...selUn.options].some(o=>o.value===prev))selUn.value=prev;};
+  pintaUn();
+  const out=el('div',{});let vista='empresa';
+  const qs=()=>{const q=new URLSearchParams({desde:fFechas.desde.value,hasta:fFechas.hasta.value});if(selEmp.value)q.set('empresa',selEmp.value);if(selUn.value)q.set('un',selUn.value);if(selTipo.value)q.set('tipo',selTipo.value);if(selFis.value)q.set('fiscal',selFis.value);return q.toString();};
+  const xlsx=el('button',{class:'btn secondary',onclick:()=>descargar('/api/cards/contabilidad/registro.xlsx?'+qs(),`registro_contable_cards_${fFechas.desde.value}_a_${fFechas.hasta.value}.xlsx`).catch(e=>toast(errContaCards(e),'err'))},'⬇ Descargar registro contable (Excel)');
+  cardsAcciones(xlsx);
+  const limpiar=el('button',{class:'btn ghost sm',type:'button',onclick:()=>{fFechas.fijar(ini,hoy,false);selEmp.value='';pintaUn();selUn.value='';selTipo.value='';selFis.value='';cargar();}},'Limpiar');
+  let seq=0;
+  const cargar=async()=>{
+    const n=++seq;out.innerHTML='';
+    if(!fFechas.desde.value||!fFechas.hasta.value||fFechas.desde.value>fFechas.hasta.value){out.append(el('div',{class:'banner warn'},'Elige un rango de fechas válido.'));return;}
+    let r;try{r=await api('GET','/api/cards/contabilidad/registro?'+qs());}catch(e){if(n===seq)out.append(el('div',{class:'banner warn'},errContaCards(e)));return;}
+    if(n!==seq)return;
+    out.append(cifrasCorte(r.totales));
+    const tabs=el('div',{style:'display:flex;gap:6px;margin:6px 0 10px;flex-wrap:wrap'},...[['empresa','Por empresa (a quién se factura)'],['dia','Por día'],['detalle','Por fondeo']].map(([k,t])=>el('button',{class:'btn '+(vista===k?'':'secondary')+' sm',type:'button',onclick:()=>{vista=k;cargar();}},t)));
+    const p=el('div',{class:'panel'},el('h3',{},'Registro · '+r.totales.fondeos+' fondeo(s) · '+r.totales.empresas+' empresa(s)',el('span',{class:'right'},el('span',{class:'muted',style:'font-size:12px'},depositosTxt(r.totales)))),tabs);
+    if(vista==='empresa')p.append(tablaCorte(r.resumen,'No hay fondeos asignados con esos filtros.'));
+    else if(vista==='dia')p.append(tableWrap(['Fecha de depósito','Empresa','RFC',{t:'Fondeos'},{t:'Fondeo neto'},{t:'Comisión'},{t:'IVA'},{t:'Total'}],r.por_dia.map(x=>[esc(fmtISO(x.fecha)),`<div class="tt">${esc(x.empresa)}</div>`,x.rfc?`<span class="mono">${esc(x.rfc)}</span>`:'<span class="badge warn">Falta RFC</span>',{num:x.fondeos},{num:mxn(x.fondeo)},{num:mxn(x.comision)},{num:mxn(x.iva)},{num:'<b>'+mxn(x.total)+'</b>'}]),{empty:'No hay fondeos asignados con esos filtros.'}));
+    else p.append(tableWrap(['Depósito','Operación','Empresa','Unidad de negocio','Folio','Destino',{t:'Fondeo neto'},{t:'Comisión'},{t:'IVA'}],r.detalle.map(d=>[esc(fmtISO(d.fecha_abono)),d.tipo_operacion==='POST_FONDEO'?'Post fondeo':'Dispersa',`<div class="tt">${esc(d.empresa)}</div>`,esc(d.unidad||'—'),`<span class="mono">${esc(d.folio)}</span>`,esc(d.destino),{num:mxn(d.fondeo)},{num:mxn(d.comision)},{num:mxn(d.iva)}]),{empty:'No hay fondeos asignados con esos filtros.'}));
+    if(vista==='detalle'&&r.detalle_total>r.detalle.length)p.append(el('div',{class:'req-note'},'Se muestran los primeros '+r.detalle.length+' de '+r.detalle_total+'; el Excel trae todos.'));
+    out.append(p);
+  };
+  const reg=()=>{pintaUn();cargar();};
+  selEmp.addEventListener('change',reg);[selUn,selTipo,selFis].forEach(x=>x.addEventListener('change',cargar));fFechas.desde.addEventListener('change',cargar);fFechas.hasta.addEventListener('change',cargar);
+  v.append(el('div',{class:'banner',html:'Lo cobrado y <b>ya asignado</b>, por <b>fecha de depósito</b> (en post fondeo, la del cobro): comisión + IVA, y la razón social y el RFC a facturar. «Datos fiscales incompletos» es como «No identificada» en POS: las empresas sin RFC válido.'}));
+  v.append(el('div',{class:'panel'},el('div',{class:'filters cards-filtros'},fFechas,selEmp,selUn,f.post_fondeo?selTipo:'',selFis,limpiar)),out);
+  cargar();
+}
+// Cortes acumulados anteriores: solo consulta.
+async function verCorte(id){
   let c;try{c=await api('GET','/api/cards/contabilidad/cortes/'+id);}catch(e){toast(errMsg(e),'err');return;}
   const t=c.totales||{};
-  const body=el('div',{},el('div',{class:'detalle-head'},el('span',{class:'badge '+(c.estado==='ENVIADO'?'ok':'warn')},c.estado==='ENVIADO'?'Enviado':'Sin enviar'),el('span',{class:'muted'},'Corte del '+fmtISO(c.fecha_corte)+' · '+depositosTxt(t)+(c.origen==='POS'?' · con el corte de POS'+(c.pos_corte_id?' #'+c.pos_corte_id:''):' · a mano')),
+  const body=el('div',{},el('div',{class:'detalle-head'},el('span',{class:'badge '+(c.estado==='ENVIADO'?'ok':'neutral')},c.estado==='ENVIADO'?'Enviado':'Sin enviar'),el('span',{class:'muted'},'Corte acumulado del '+fmtISO(c.fecha_corte)+' · '+depositosTxt(t)),
       el('span',{class:'muted'},c.estado==='ENVIADO'&&c.enviado_at?'Enviado '+new Date(c.enviado_at).toLocaleString('es-MX',{dateStyle:'medium',timeStyle:'short'}):'')),
-    cifrasCorte(t),tablaCorte(c.resumen||[],'No hubo comisiones por facturar: no se guardó ningún fondeo nuevo desde el corte anterior.'));
+    cifrasCorte(t),tablaCorte(c.resumen||[],'Ese corte no tuvo comisiones por facturar.'));
   if(c.enviado_a)body.append(el('div',{class:'req-note'},'Enviado a: '+c.enviado_a));
-  const foot=el('div',{});
-  if(adm&&c.estado!=='ENVIADO')foot.append(el('button',{class:'btn danger',type:'button',style:'margin-right:auto',onclick:async()=>{
-    if(!await confirmar('¿Deshacer este corte? Sus '+(t.fondeos||0)+' fondeo(s) vuelven a quedar por cortar.',{ok:'Deshacer corte',titulo:'Deshacer corte'}))return;
-    try{await api('DELETE','/api/cards/contabilidad/cortes/'+id);closeModal();toast('Corte deshecho','ok');render();}catch(e){toast(e.data&&e.data.mensaje?e.data.mensaje:errMsg(e),'err');}}},'Deshacer corte'));
-  foot.append(el('button',{class:'btn secondary',type:'button',onclick:()=>descargar('/api/cards/contabilidad/cortes/'+id+'/excel','corte_comisiones_'+c.fecha_corte+'_'+id+'.xlsx').catch(e=>toast(errMsg(e),'err'))},'⬇ Excel'));
-  if(adm)foot.append(el('button',{class:'btn',type:'button',onclick:async()=>{
-    if(!await confirmar((c.estado==='ENVIADO'?'¿Reenviar':'¿Enviar')+' este corte a los destinatarios?',{ok:c.estado==='ENVIADO'?'Reenviar':'Enviar',peligro:false,titulo:'Enviar corte'}))return;
-    try{const r=await api('POST','/api/cards/contabilidad/cortes/'+id+'/enviar');closeModal();toast('Corte enviado a '+r.destinatarios+' destinatario(s)','ok');render();}catch(e){toast(e.data&&e.data.mensaje?e.data.mensaje:errMsg(e),'err');}}},c.estado==='ENVIADO'?'Reenviar por correo':'Enviar por correo'));
-  foot.append(el('button',{class:'btn secondary',type:'button',onclick:closeModal},'Cerrar'));
-  modal('Corte de comisiones',body,foot,true);
+  modal('Corte acumulado anterior',body,el('div',{},el('button',{class:'btn secondary',type:'button',onclick:()=>descargar('/api/cards/contabilidad/cortes/'+id+'/excel','corte_comisiones_'+c.fecha_corte+'_'+id+'.xlsx').catch(e=>toast(errMsg(e),'err'))},'⬇ Excel'),el('button',{class:'btn secondary',type:'button',onclick:closeModal},'Cerrar')),true);
 }
 
 /* ---------- Bancos de Cards (catálogo copiado de Bancos SPEI) ---------- */

@@ -6422,6 +6422,8 @@ function agendaContabilidad() {
   // cada semana (1-10, 11-17, 18-24, 25-fin) sale un correo con el detalle;
   // el día 1 de cada mes sale también el resumen mensual del mes anterior.
   agendaContabilidad();
+  // Contabilidad de Cards (mismo calendario): semanas del mes y resumen mensual por correo.
+  if (cardsHooks.agendarContabilidad) cardsHooks.agendarContabilidad();
   // Vencimiento automático de contracargos notificados (pasan a ACCEPTED al vencer su fecha límite).
   if (disputasMod && disputasMod.autoVencerCB && db.isReady()) {
     const correr = () => disputasMod.autoVencerCB().catch(e => console.error('[autoVencerCB]', e && e.message));
