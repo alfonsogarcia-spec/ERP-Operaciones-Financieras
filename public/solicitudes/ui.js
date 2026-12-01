@@ -688,21 +688,56 @@ async function dlgCliente(c, ejecutivos, yo, tab) {
   modal(c.nombre, el('div', {}, tabs, cuerpo), pie, true);
 }
 /* ---------- Alta masiva de contactos: varias personas × varias unidades de negocio ---------- */
-// Cada línea: correo, nombre, puesto, teléfono (en cualquier orden, separados por coma, tabulador o punto y coma; sirve pegar desde Excel).
-function leerPersonas(texto) {
-  const MAIL = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
-  return String(texto || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(l => {
-    const celdas = l.split(/\t|;|,/).map(x => x.trim()).filter(Boolean);
-    const email = (celdas.find(x => MAIL.test(x)) || '').toLowerCase();
-    const resto = celdas.filter(x => x.toLowerCase() !== email);
-    const tel = resto.find(x => /^[\d\s()+\-.ext]{7,}$/i.test(x) && /\d{7}/.test(x.replace(/\D/g, '')));
-    const demas = resto.filter(x => x !== tel);
-    return { linea: l, email, nombre: demas[0] || '', puesto: demas[1] || '', telefono: tel || '', ok: !!email && !!demas[0] };
-  });
+// Cuadrícula de celdas (correo, nombre, puesto y teléfono): una persona por fila; acepta pegar desde Excel (cada celda a su columna).
+const MAIL_RE = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
+function cuadriculaPersonas(onCambio) {
+  const COLS = [['email', 'Correo', 'ana.perez@cliente.com', 'email'], ['nombre', 'Nombre', 'Ana Pérez', 'text'], ['puesto', 'Puesto', 'Gerente de Finanzas', 'text'], ['telefono', 'Teléfono', '5512345678', 'tel']];
+  const filas = [];
+  const tbody = el('tbody');
+  const caja = el('div', { style: 'max-height:280px;overflow:auto;border:1px solid var(--line);border-radius:10px' });
+  const celda = 'width:100%;min-width:0;border:0;border-radius:0;background:transparent;box-shadow:none;padding:8px 8px;font-size:13px';
+  const marca = (tr, ok, msg) => { const e = tr._estado; e.textContent = msg ? '!' : (ok ? '✓' : ''); e.title = msg || ''; e.style.color = ok ? 'var(--ok-ink,#15803d)' : 'var(--danger,#dc2626)'; e.style.fontWeight = '700'; e.style.textAlign = 'center'; };
+  const valores = f => f.inputs.map(i => i.value.trim());
+  const revisa = () => {
+    const vistos = new Map();
+    filas.forEach(f => { const [email, nombre] = valores(f); const vacia = valores(f).every(v => !v); f.vacia = vacia;
+      if (vacia) { f.ok = false; marca(f.tr, false, ''); return; }
+      const mail = email.toLowerCase(); let msg = '';
+      if (!MAIL_RE.test(email)) msg = 'Falta un correo válido'; else if (!nombre) msg = 'Falta el nombre'; else if (vistos.has(mail)) msg = 'Correo repetido'; else vistos.set(mail, true);
+      f.ok = !msg; f.msg = msg; marca(f.tr, f.ok, msg); });
+    if (onCambio) onCambio();
+  };
+  const nueva = () => {
+    const f = { inputs: [] }; const i = filas.length;
+    const tr = el('tr'); f.tr = tr;
+    COLS.forEach(([k, et, ph, tipo], c) => {
+      const inp = el('input', { type: tipo === 'email' ? 'text' : tipo, id: `scmc_${i}_${k}`, placeholder: i === 0 ? ph : '', 'aria-label': `${et}, fila ${i + 1}`, autocomplete: 'off', style: celda + (k === 'email' ? ';font-family:ui-monospace,Menlo,monospace;font-size:12px' : '') });
+      inp.addEventListener('input', revisa);
+      inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); const sig = filas[filas.indexOf(f) + 1] || nueva(); sig.inputs[c].focus(); } });
+      inp.addEventListener('paste', e => {
+        const t = (e.clipboardData || window.clipboardData).getData('text'); if (!/[\t\n]/.test(t.trim()) && !(c === 0 && /,/.test(t))) return;   // un solo dato: pega normal
+        e.preventDefault();
+        const lineas = t.replace(/\r/g, '').split('\n'); while (lineas.length && !lineas[lineas.length - 1].trim()) lineas.pop();
+        lineas.forEach((l, dr) => { const celdas = /\t/.test(l) ? l.split('\t') : (/,/.test(l) ? l.split(',') : [l]); const fila = filas[filas.indexOf(f) + dr] || nueva(); celdas.forEach((v, dc) => { if (c + dc < COLS.length) fila.inputs[c + dc].value = v.trim(); }); });
+        revisa();
+      });
+      f.inputs.push(inp); tr.append(el('td', { style: 'padding:0;border-bottom:1px solid var(--line)' }, inp));
+    });
+    const est = el('td', { style: 'padding:0 4px;font-size:14px;border-bottom:1px solid var(--line);width:28px' }); tr._estado = est;
+    const quitar = el('button', { type: 'button', class: 'btn ghost sm', 'aria-label': `Quitar la fila ${i + 1}`, title: 'Quitar fila', style: 'padding:2px 8px', onclick: () => { if (filas.length === 1) { f.inputs.forEach(x => { x.value = ''; }); } else { filas.splice(filas.indexOf(f), 1); tr.remove(); } revisa(); } }, '×');
+    tr.append(est, el('td', { style: 'padding:0 4px;border-bottom:1px solid var(--line);width:34px' }, quitar));
+    filas.push(f); tbody.append(tr); return f;
+  };
+  const tabla = el('table', { style: 'width:100%;border-collapse:collapse;table-layout:fixed;min-width:440px' },
+    el('thead', {}, el('tr', {}, ...COLS.map(([, et], c) => el('th', { style: `position:sticky;top:0;background:var(--glass-2,var(--bg,#fff));z-index:1;text-align:left;padding:8px 10px;font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);border-bottom:1px solid var(--line);width:${[28, 22, 20, 16][c]}%` }, et + (c < 2 ? ' *' : ''))), el('th', { style: 'position:sticky;top:0;background:var(--glass-2,var(--bg,#fff));border-bottom:1px solid var(--line);width:28px' }), el('th', { style: 'position:sticky;top:0;background:var(--glass-2,var(--bg,#fff));border-bottom:1px solid var(--line);width:34px' }))), tbody);
+  caja.append(tabla);
+  for (let k = 0; k < 6; k++) nueva();
+  const mas = el('button', { type: 'button', class: 'btn secondary sm', onclick: () => { for (let k = 0; k < 5; k++) nueva(); revisa(); filas[filas.length - 5].inputs[0].focus(); } }, '+ Agregar 5 filas');
+  return { nodo: el('div', {}, caja, el('div', { style: 'margin-top:8px' }, mas)), personas: () => filas.filter(f => f.ok).map(f => { const [email, nombre, puesto, telefono] = valores(f); return { email: email.toLowerCase(), nombre, puesto, telefono }; }), conProblema: () => filas.filter(f => !f.vacia && !f.ok).length, problemas: () => filas.map((f, i) => (!f.vacia && !f.ok && f.msg) ? `Fila ${i + 1}: ${f.msg}` : '').filter(Boolean) };
 }
 function dlgMasivo(filas) {
   const tipo = el('select', { id: 'scmTipo' }, el('option', { value: 'cliente' }, 'Cliente (externo)'), el('option', { value: 'account_manager' }, 'Account manager (uso interno)'));
-  const txt = el('textarea', { id: 'scmPersonas', rows: 6, style: 'width:100%;font-family:ui-monospace,Menlo,monospace;font-size:12px', placeholder: 'ana.perez@cliente.com, Ana Pérez, Gerente de Finanzas, 5512345678\nluis@cliente.com, Luis Ramos' });
+  const gr = cuadriculaPersonas(() => pinta());
   const resumenP = el('div', { class: 'req-note', style: 'margin:4px 0 0' });
   const busca = el('input', { id: 'scmBusca', type: 'search', placeholder: 'Buscar unidad de negocio…', 'aria-label': 'Buscar unidad de negocio', style: 'flex:1 1 200px;min-width:0' });
   const sel = new Set(); const cuenta = el('span', { class: 'muted', style: 'font-size:12px' });
@@ -710,25 +745,24 @@ function dlgMasivo(filas) {
   const casillas = filas.map(c => { const ch = el('input', { type: 'checkbox', style: 'flex:none;min-width:0;width:16px' }); ch.addEventListener('change', () => { ch.checked ? sel.add(c.id_grupo) : sel.delete(c.id_grupo); pinta(); });
     const row = el('label', { class: 'chk', style: 'padding:3px 2px' }, ch, ' ' + c.nombre); lista.append(row); return { c, ch, row }; });
   const visibles = () => casillas.filter(x => x.row.style.display !== 'none');
-  const pinta = () => { cuenta.textContent = `${sel.size} de ${filas.length} unidades elegidas`; casillas.forEach(x => { x.ch.checked = sel.has(x.c.id_grupo); }); const p = leerPersonas(txt.value); const bien = p.filter(x => x.ok).length, mal = p.length - bien; resumenP.innerHTML = p.length ? `<b>${bien}</b> persona(s) lista(s)` + (mal ? ` · <span style="color:var(--danger,#dc2626)">${mal} línea(s) sin correo o sin nombre</span>` : '') : 'Una persona por línea.'; reg.disabled = !bien || !sel.size; reg.textContent = bien && sel.size ? `Registrar ${bien} persona(s) en ${sel.size} unidad(es)` : 'Registrar'; };
+  const pinta = () => { cuenta.textContent = `${sel.size} de ${filas.length} unidades elegidas`; casillas.forEach(x => { x.ch.checked = sel.has(x.c.id_grupo); }); const bien = gr.personas().length, mal = gr.conProblema(); resumenP.innerHTML = (bien || mal ? `<b>${bien}</b> persona(s) lista(s)` + (mal ? ` · <span style="color:var(--danger,#dc2626)">${mal} fila(s) por completar</span>` : '') : 'Llena una persona por fila; con Enter bajas a la siguiente.') + gr.problemas().slice(0, 4).map(m => `<div style="color:var(--danger,#dc2626)">${esc(m)}</div>`).join(''); reg.disabled = !bien || !sel.size; reg.textContent = bien && sel.size ? `Registrar ${bien} persona(s) en ${sel.size} unidad(es)` : 'Registrar'; };
   busca.addEventListener('input', () => { const q = busca.value.trim().toLowerCase(); casillas.forEach(x => { x.row.style.display = !q || x.c.nombre.toLowerCase().includes(q) ? '' : 'none'; }); });
-  txt.addEventListener('input', pinta);
   const todas = el('button', { class: 'btn secondary sm', type: 'button', onclick: () => { visibles().forEach(x => sel.add(x.c.id_grupo)); pinta(); } }, 'Marcar las visibles');
   const ninguna = el('button', { class: 'btn ghost sm', type: 'button', onclick: () => { sel.clear(); pinta(); } }, 'Quitar todas');
   const salida = el('div', { style: 'margin-top:10px' });
   const reg = el('button', { class: 'btn', onclick: async () => {
-    const personas = leerPersonas(txt.value).filter(x => x.ok); reg.disabled = true;
+    const personas = gr.personas(); reg.disabled = true;
     try {
-      const r = await call('POST', '/contactos/masivo', { tipo: tipo.value, grupos: [...sel], contactos: personas.map(({ nombre, email, puesto, telefono }) => ({ nombre, email, puesto, telefono })) });
+      const r = await call('POST', '/contactos/masivo', { tipo: tipo.value, grupos: [...sel], contactos: personas });
       salida.innerHTML = ''; salida.append(nota(r.errores.length ? 'warn' : 'ok', `${r.altas} alta(s) hechas: ${r.personas} persona(s) × ${r.unidades} unidad(es).` + (r.errores.length ? ` ${r.errores.length} con problema:` : ' Se les avisó por correo.')));
       if (r.errores.length) salida.append(el('ul', { style: 'margin:6px 0 0 18px;font-size:12px' }, ...r.errores.slice(0, 30).map(e => el('li', {}, `${e.email || '(sin correo)'}${e.grupo ? ' · ' + e.grupo : ''}: ${e.mensaje}`))));
       toast('Alta masiva terminada', r.errores.length ? '' : 'ok');
     } catch (e) { falla(e); } reg.disabled = false; pinta();
   } }, 'Registrar');
   const cuerpo = el('div', {},
-    el('div', { class: 'req-note', style: 'margin:0 0 10px' }, 'Pega las personas, marca las unidades de negocio donde deben entrar y listo: un mismo correo queda como contacto de todas las que marques, sin duplicar el usuario. Les llega un solo aviso por correo.'),
+    el('div', { class: 'req-note', style: 'margin:0 0 10px' }, 'Llena las personas, marca las unidades de negocio donde deben entrar y listo: un mismo correo queda como contacto de todas las que marques, sin duplicar el usuario. Les llega un solo aviso por correo.'),
     el('div', { class: 'form-grid' }, el('label', { class: 'field' }, 'Tipo de contacto', tipo)),
-    el('label', { class: 'field', style: 'margin-top:10px' }, 'Personas (correo, nombre, puesto y teléfono; se acepta pegar desde Excel)', txt), resumenP,
+    el('h4', { style: 'margin:12px 0 4px' }, 'Personas'), el('div', { class: 'req-note', style: 'margin:0 0 6px' }, 'Una por fila (correo y nombre son obligatorios). También puedes copiar las celdas de Excel y pegarlas en la primera celda.'), gr.nodo, resumenP,
     el('h4', { style: 'margin:14px 0 4px' }, 'Unidades de negocio donde tendrán acceso'),
     el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' }, busca, todas, ninguna, cuenta), lista, salida);
   modal('Alta masiva de contactos', cuerpo, el('div', { style: 'display:flex;gap:8px;justify-content:flex-end;width:100%' }, el('button', { class: 'btn secondary', onclick: closeModal }, 'Cerrar'), reg), true);
