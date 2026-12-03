@@ -3261,10 +3261,17 @@ function ayudaDetalleTx(cat) {
     if (k === 'int') return Number(t.tasa_pac_int) || 0;
     return 0;
   };
-  return { IVA, grupoPorNombre, tasaPACPorProducto };
+  // Costo por transacción (MXN, sin IVA) de una trx: el propio del comercio si lo definieron; si no, el de la afiliación del grupo. Igual que en el motor.
+  const cuotaPorTrx = (idg, afil, comercio) => {
+    const t = idg ? tasasDe(idg, afil) : null; if (!t) return 0;
+    const c = comercio && idg ? propiasDe(idg, afil).find(x => E.normComercio(x.comercio) === E.normComercio(comercio)) : null;
+    const v = c && c.tasas.costo_x_trx !== undefined ? c.tasas.costo_x_trx : t.costo_x_trx;
+    return Number(v) || 0;
+  };
+  return { IVA, grupoPorNombre, tasaPACPorProducto, cuotaPorTrx };
 }
 async function buildDetalleTransaccionalXLSX(corte, calculos, txs, cat) {
-  const { IVA, grupoPorNombre, tasaPACPorProducto } = ayudaDetalleTx(cat);
+  const { IVA, grupoPorNombre, tasaPACPorProducto, cuotaPorTrx } = ayudaDetalleTx(cat);
   // Agrupar tx por (cliente, afil) — misma llave que usa computeCorte()
   const grupTx = new Map();
   for (const t of txs) {
@@ -3283,7 +3290,9 @@ async function buildDetalleTransaccionalXLSX(corte, calculos, txs, cat) {
   const meta = X.metaCorte(corte);
   const metaComun = `Corte ${corte.id_corte}   ·   ${meta.fechaLarga}   ·   Generado ${meta.hoy}`;
   const footer = `Polipay POS Settlement · Generado ${meta.hoy} por ${corte.creado_por || '—'}   ·   Todas las cifras en MXN`;
-  const colsGrupo = [
+  // La columna «Cuota por trx» (costo por transacción, sin IVA) solo aparece donde se cobra: en la pestaña de esa afiliación y en el Resumen si alguna la tiene.
+  // El IVA es el de la comisión más el de la cuota; Monto − comisión − cuota − IVA = Monto a dispersar.
+  const colsGrupoDe = conCuota => [
     { header: 'Fecha', width: 12, align: 'center' },
     { header: 'Hora', width: 10, align: 'center' },
     { header: 'Grupo cliente', width: 24, align: 'left' },
@@ -3294,44 +3303,49 @@ async function buildDetalleTransaccionalXLSX(corte, calculos, txs, cat) {
     { header: 'Comercio', width: 26, align: 'left' },
     { header: 'Monto', width: 14, numFmt: 'mxn' },
     { header: 'Comisión pactada', width: 16, numFmt: 'mxn' },
+    ...(conCuota ? [{ header: 'Cuota por trx', width: 14, numFmt: 'mxn' }] : []),
     { header: 'IVA', width: 12, numFmt: 'mxn' },
     { header: 'Monto a dispersar', width: 18, numFmt: 'mxn' },
   ];
-  const colsResumen = [
+  const colsResumenDe = conCuota => [
     { header: 'Grupo cliente', width: 30, align: 'left' },
     { header: 'Afiliación', width: 14, align: 'left' },
     { header: 'Transacciones', width: 14, align: 'right' },
     { header: 'Monto operado', width: 18, numFmt: 'mxn' },
     { header: 'Comisión pactada', width: 18, numFmt: 'mxn' },
+    ...(conCuota ? [{ header: 'Cuota por trx', width: 16, numFmt: 'mxn' }] : []),
     { header: 'IVA', width: 14, numFmt: 'mxn' },
     { header: 'Monto a dispersar', width: 18, numFmt: 'mxn' },
   ];
   const resumenRows = [];
-  let totOp = 0, totCom = 0, totIVA = 0, totDisp = 0, totTx = 0;
+  let totOp = 0, totCom = 0, totCuota = 0, totIVA = 0, totDisp = 0, totTx = 0, hayCuota = false;
   const hojasGrupo = [];
   for (const cc of calculos) {
     const nombreGrupo = cc.razon || cc.cliente || 'Sin grupo';
     const rawTx = (grupTx.get(nombreGrupo) || []).filter(t => String(t.afil) === String(cc.afil));
-    const rowsTx = []; let sMonto = 0, sCom = 0, sIVA = 0, sDisp = 0;
+    const rowsTx = []; let sMonto = 0, sCom = 0, sCuota = 0, sIVA = 0, sDisp = 0, conCuota = false;
     for (const t of rawTx) {
       const monto = Number(t.monto) || 0;
       const tasa = tasaPACPorProducto(cc.id_grupo, cc.afil, t.producto, t.comercio);
       const com = E.round2(monto * tasa);
-      const iva = E.round2(com * IVA);
-      const disp = E.round2(monto - com - iva);
-      rowsTx.push([t.fecha || '', t.hora || '', nombreGrupo, t.afil || '', t.producto || '', t.referencia || '', t.autorizacion || '', t.comercio || '', monto, com, iva, disp]);
-      sMonto += monto; sCom += com; sIVA += iva; sDisp += disp;
+      const cuota = E.prodKey(t.producto) ? E.round2(cuotaPorTrx(cc.id_grupo, cc.afil, t.comercio)) : 0;
+      if (cuota > 0) conCuota = true;
+      const iva = E.round2((com + cuota) * IVA);
+      const disp = E.round2(monto - com - cuota - iva);
+      rowsTx.push({ base: [t.fecha || '', t.hora || '', nombreGrupo, t.afil || '', t.producto || '', t.referencia || '', t.autorizacion || '', t.comercio || '', monto, com], cuota, cola: [iva, disp] });
+      sMonto += monto; sCom += com; sCuota += cuota; sIVA += iva; sDisp += disp;
     }
     // Cada afiliación en su propia pestaña. Nombre: "<Grupo> <Afil>"
     // (uniqueSheetName trunca a 31 chars por Excel y desambigua duplicados).
     hojasGrupo.push({
       name: uniqueSheetName(nombreGrupo + ' ' + cc.afil),
-      columns: colsGrupo,
-      rows: rowsTx,
-      total: ['', '', '', '', '', '', '', 'TOTAL', E.round2(sMonto), E.round2(sCom), E.round2(sIVA), E.round2(sDisp)],
+      columns: colsGrupoDe(conCuota),
+      rows: rowsTx.map(r => [...r.base, ...(conCuota ? [r.cuota] : []), ...r.cola]),
+      total: ['', '', '', '', '', '', '', 'TOTAL', E.round2(sMonto), E.round2(sCom), ...(conCuota ? [E.round2(sCuota)] : []), E.round2(sIVA), E.round2(sDisp)],
     });
-    resumenRows.push([nombreGrupo, cc.afil, rawTx.length, E.round2(sMonto), E.round2(sCom), E.round2(sIVA), E.round2(sDisp)]);
-    totOp += sMonto; totCom += sCom; totIVA += sIVA; totDisp += sDisp; totTx += rawTx.length;
+    resumenRows.push({ base: [nombreGrupo, cc.afil, rawTx.length, E.round2(sMonto), E.round2(sCom)], cuota: E.round2(sCuota), cola: [E.round2(sIVA), E.round2(sDisp)] });
+    if (conCuota) hayCuota = true;
+    totOp += sMonto; totCom += sCom; totCuota += sCuota; totIVA += sIVA; totDisp += sDisp; totTx += rawTx.length;
   }
   // Detalle bancario — mismas órdenes SPEI que el layout, filtradas al grupo.
   // DOM: concepto por afiliación + monto disp_dom. AMEX: concepto CPPXAMEX + disp_amex.
@@ -3372,7 +3386,8 @@ async function buildDetalleTransaccionalXLSX(corte, calculos, txs, cat) {
     meta: metaComun,
     footer,
     sheets: [
-      { name: 'Resumen', columns: colsResumen, rows: resumenRows, total: ['TOTAL', '', totTx, E.round2(totOp), E.round2(totCom), E.round2(totIVA), E.round2(totDisp)] },
+      { name: 'Resumen', columns: colsResumenDe(hayCuota), rows: resumenRows.map(r => [...r.base, ...(hayCuota ? [r.cuota] : []), ...r.cola]),
+        total: ['TOTAL', '', totTx, E.round2(totOp), E.round2(totCom), ...(hayCuota ? [E.round2(totCuota)] : []), E.round2(totIVA), E.round2(totDisp)] },
       ...hojasGrupo,
       hojaBanco,
     ],
@@ -3382,7 +3397,8 @@ async function buildDetalleTransaccionalXLSX(corte, calculos, txs, cat) {
 // Detalle transaccional HISTÓRICO: varios cortes en un solo libro. "Resumen" por corte, grupo y afiliación,
 // y "Detalle" con cada transacción (columnas Corte y Fecha liq. al inicio). Misma cuenta que el detalle de un corte.
 async function buildDetalleTransaccionalHistoricoXLSX({ cortes, cal, txs, cat, cliente, desde, hasta, creado_por }) {
-  const { IVA, grupoPorNombre, tasaPACPorProducto } = ayudaDetalleTx(cat);
+  const { IVA, grupoPorNombre, tasaPACPorProducto, cuotaPorTrx } = ayudaDetalleTx(cat);
+  const cuotaDe = (cc, t) => E.prodKey(t.producto) ? E.round2(cuotaPorTrx(cc.id_grupo, cc.afil, t.comercio)) : 0;   // costo por transacción (sin IVA)
   const txPor = new Map();   // fecha de liquidación + grupo + afiliación -> transacciones
   for (const t of txs) {
     const g = grupoPorNombre(t.cliente); const k = `${t.fl}||${g ? g.nombre_cliente : t.cliente}||${t.afil}`;
@@ -3391,30 +3407,34 @@ async function buildDetalleTransaccionalHistoricoXLSX({ cortes, cal, txs, cat, c
   }
   // Primera pasada: el resumen y los totales. El detalle no se guarda: se vuelve a recorrer al escribir (el libro sale por flujo).
   const resumen = [];
-  let totTx = 0, totOp = 0, totCom = 0, totIVA = 0, totDisp = 0;
+  let totTx = 0, totOp = 0, totCom = 0, totCuota = 0, totIVA = 0, totDisp = 0, hayCuota = false;
   const lineas = function* (llenar) {
     for (const cc of cal) {
       const nombreGrupo = cc.razon || cc.cliente || 'Sin grupo';
       for (const t of (txPor.get(`${cc._fli}||${nombreGrupo}||${cc.afil}`) || [])) {
         const monto = Number(t.monto) || 0;
         const com = E.round2(monto * tasaPACPorProducto(cc.id_grupo, cc.afil, t.producto, t.comercio));
-        const iva = E.round2(com * IVA);
-        yield llenar(cc, nombreGrupo, t, monto, com, iva, E.round2(monto - com - iva));
+        const cuota = cuotaDe(cc, t);
+        const iva = E.round2((com + cuota) * IVA);
+        yield llenar(cc, nombreGrupo, t, monto, com, cuota, iva, E.round2(monto - com - cuota - iva));
       }
     }
   };
   for (const cc of cal) {
     const nombreGrupo = cc.razon || cc.cliente || 'Sin grupo';
-    let n = 0, sMonto = 0, sCom = 0, sIVA = 0, sDisp = 0;
+    let n = 0, sMonto = 0, sCom = 0, sCuota = 0, sIVA = 0, sDisp = 0;
     for (const t of (txPor.get(`${cc._fli}||${nombreGrupo}||${cc.afil}`) || [])) {
       const monto = Number(t.monto) || 0;
       const com = E.round2(monto * tasaPACPorProducto(cc.id_grupo, cc.afil, t.producto, t.comercio));
-      const iva = E.round2(com * IVA);
-      n++; sMonto += monto; sCom += com; sIVA += iva; sDisp += E.round2(monto - com - iva);
+      const cuota = cuotaDe(cc, t);
+      const iva = E.round2((com + cuota) * IVA);
+      n++; sMonto += monto; sCom += com; sCuota += cuota; sIVA += iva; sDisp += E.round2(monto - com - cuota - iva);
     }
-    resumen.push([`#${cc._corte}`, cc._fli, nombreGrupo, cc.afil, n, E.round2(sMonto), E.round2(sCom), E.round2(sIVA), E.round2(sDisp)]);
-    totTx += n; totOp += sMonto; totCom += sCom; totIVA += sIVA; totDisp += sDisp;
+    if (sCuota > 0) hayCuota = true;
+    resumen.push({ base: [`#${cc._corte}`, cc._fli, nombreGrupo, cc.afil, n, E.round2(sMonto), E.round2(sCom)], cuota: E.round2(sCuota), cola: [E.round2(sIVA), E.round2(sDisp)] });
+    totTx += n; totOp += sMonto; totCom += sCom; totCuota += sCuota; totIVA += sIVA; totDisp += sDisp;
   }
+  const colCuota = ancho => hayCuota ? [{ header: 'Cuota por trx', width: ancho, numFmt: 'mxn' }] : [];   // solo si alguna afiliación cobra costo por transacción
   const meta = X.metaCorte({ fli: null });
   return X.buildPolipayXLSXStream({
     title: 'Detalle transaccional · histórico de cortes' + (cliente ? ' · ' + cliente : ''),
@@ -3425,18 +3445,19 @@ async function buildDetalleTransaccionalHistoricoXLSX({ cortes, cal, txs, cat, c
         { header: 'Corte', width: 9, align: 'center' }, { header: 'Fecha liq.', width: 12, align: 'center' },
         { header: 'Grupo cliente', width: 30, align: 'left' }, { header: 'Afiliación', width: 14, align: 'left' },
         { header: 'Transacciones', width: 14, align: 'right' }, { header: 'Monto operado', width: 18, numFmt: 'mxn' },
-        { header: 'Comisión pactada', width: 18, numFmt: 'mxn' }, { header: 'IVA', width: 14, numFmt: 'mxn' }, { header: 'Monto a dispersar', width: 18, numFmt: 'mxn' },
-      ], rows: resumen, total: ['TOTAL', '', '', '', totTx, E.round2(totOp), E.round2(totCom), E.round2(totIVA), E.round2(totDisp)] },
+        { header: 'Comisión pactada', width: 18, numFmt: 'mxn' }, ...colCuota(16), { header: 'IVA', width: 14, numFmt: 'mxn' }, { header: 'Monto a dispersar', width: 18, numFmt: 'mxn' },
+      ], rows: resumen.map(r => [...r.base, ...(hayCuota ? [r.cuota] : []), ...r.cola]),
+        total: ['TOTAL', '', '', '', totTx, E.round2(totOp), E.round2(totCom), ...(hayCuota ? [E.round2(totCuota)] : []), E.round2(totIVA), E.round2(totDisp)] },
       { name: 'Detalle transaccional', columns: [
         { header: 'Corte', width: 9, align: 'center' }, { header: 'Fecha liq.', width: 12, align: 'center' },
         { header: 'Fecha', width: 12, align: 'center' }, { header: 'Hora', width: 10, align: 'center' },
         { header: 'Grupo cliente', width: 24, align: 'left' }, { header: 'Afiliación', width: 14, align: 'left' },
         { header: 'Producto', width: 12, align: 'center' }, { header: 'Referencia', width: 18, align: 'left' },
         { header: 'Autorización', width: 14, align: 'center' }, { header: 'Comercio', width: 26, align: 'left' },
-        { header: 'Monto', width: 14, numFmt: 'mxn' }, { header: 'Comisión pactada', width: 16, numFmt: 'mxn' },
+        { header: 'Monto', width: 14, numFmt: 'mxn' }, { header: 'Comisión pactada', width: 16, numFmt: 'mxn' }, ...colCuota(14),
         { header: 'IVA', width: 12, numFmt: 'mxn' }, { header: 'Monto a dispersar', width: 18, numFmt: 'mxn' },
-      ], rows: lineas((cc, grupo, t, monto, com, iva, disp) => [`#${cc._corte}`, cc._fli, t.fecha || '', t.hora || '', grupo, t.afil || '', t.producto || '', t.referencia || '', t.autorizacion || '', t.comercio || '', monto, com, iva, disp]),
-        total: ['', '', '', '', '', '', '', '', '', 'TOTAL', E.round2(totOp), E.round2(totCom), E.round2(totIVA), E.round2(totDisp)] },
+      ], rows: lineas((cc, grupo, t, monto, com, cuota, iva, disp) => [`#${cc._corte}`, cc._fli, t.fecha || '', t.hora || '', grupo, t.afil || '', t.producto || '', t.referencia || '', t.autorizacion || '', t.comercio || '', monto, com, ...(hayCuota ? [cuota] : []), iva, disp]),
+        total: ['', '', '', '', '', '', '', '', '', 'TOTAL', E.round2(totOp), E.round2(totCom), ...(hayCuota ? [E.round2(totCuota)] : []), E.round2(totIVA), E.round2(totDisp)] },
     ],
   });
 }

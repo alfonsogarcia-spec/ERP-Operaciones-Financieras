@@ -87,9 +87,9 @@ function calcularBase(txs,cat,params,ajustes){
   const IVA=params.IVA;
   const t=cat.tasas||{}, c=cat.costos||{}, aj=ajustes||{};
   const fin=+aj.financiamientos||0, cc_dom=+aj.contracargos_dom||0, cc_amex=+aj.contracargos_amex||0;
-  let num_trx=txs.length, m_tdd=0,m_tdc=0,m_amex=0,m_int=0;
+  let num_trx=txs.length, m_tdd=0,m_tdc=0,m_amex=0,m_int=0, n_tdd=0,n_tdc=0,n_amex=0,n_int=0;
   for(const x of txs){ const k=prodKey(x.producto); const mo=+x.monto||0;
-    if(k==='tdd')m_tdd+=mo; else if(k==='tdc')m_tdc+=mo; else if(k==='amex')m_amex+=mo; else if(k==='int')m_int+=mo; }
+    if(k==='tdd'){m_tdd+=mo;n_tdd++;} else if(k==='tdc'){m_tdc+=mo;n_tdc++;} else if(k==='amex'){m_amex+=mo;n_amex++;} else if(k==='int'){m_int+=mo;n_int++;} }
   const _int_tdd=m_tdd*(c.int_tdd||0), _int_tdc=m_tdc*(c.int_tdc||0),
         _int_amex=m_amex*(c.int_amex!=null?c.int_amex:params.tasa_int_amex),
         _int_int=m_int*(c.int_int!=null?c.int_int:params.tasa_int_int);
@@ -97,13 +97,16 @@ function calcularBase(txs,cat,params,ajustes){
   const broxel=(m_tdd+m_tdc+m_amex+m_int)*feeB;
   const com_tdd=m_tdd*(t.pac_tdd||0), com_tdc=m_tdc*(t.pac_tdc||0),
         com_amex=m_amex*(t.pac_amex||0), com_int=m_int*(t.pac_int||0),
-        com_trx=num_trx*(t.costo_x_trx||0);
+        cxt=(t.costo_x_trx||0),
+        // Costo por transacción (+IVA): se cobra por cada trx y se descuenta del bloque del producto de ESA trx (no todo del débito).
+        trx_tdd=n_tdd*cxt, trx_tdc=n_tdc*cxt, trx_amex=n_amex*cxt, trx_int=n_int*cxt,
+        com_trx=trx_tdd+trx_tdc+trx_amex+trx_int;
   const iva_com_tdd=com_tdd*IVA, iva_com_tdc=com_tdc*IVA, iva_com_amex=com_amex*IVA,
         iva_com_int=com_int*IVA, iva_com_trx=com_trx*IVA;
-  const comp_tdd=m_tdd-(com_tdd+iva_com_tdd)-(com_trx+iva_com_trx);
-  const comp_tdc=m_tdc-(com_tdc+iva_com_tdc);
-  const comp_amex=m_amex-(com_amex+iva_com_amex);
-  const comp_int=m_int-(com_int+iva_com_int);
+  const comp_tdd=m_tdd-(com_tdd+iva_com_tdd)-trx_tdd*(1+IVA);
+  const comp_tdc=m_tdc-(com_tdc+iva_com_tdc)-trx_tdc*(1+IVA);
+  const comp_amex=m_amex-(com_amex+iva_com_amex)-trx_amex*(1+IVA);
+  const comp_int=m_int-(com_int+iva_com_int)-trx_int*(1+IVA);
   const comp_total=comp_tdd+comp_tdc+comp_amex+comp_int;
   const pct_banca=(t.pct_banca||0);
   const banca=comp_total*pct_banca, iva_banca=banca*IVA;

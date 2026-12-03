@@ -117,3 +117,16 @@ test('avisosCosto: avisa cuando la tasa del comercio queda por debajo del costo'
   assert.equal(a.length, 1); assert.match(a[0], /débito.*0\.60 %.*0\.78 %/);
   assert.deepEqual(TC.avisosCosto({ com_tasa_tdd: 0.0 }, null, par), []);
 });
+
+test('el costo por transacción (+IVA) se descuenta del bloque del producto de cada trx, no todo del débito', () => {
+  const cat = { tasas: { pac_tdd: 0, pac_tdc: 0.0135, pac_amex: 0, pac_int: 0, costo_x_trx: 10, pct_banca: 0 }, costos: { int_tdd: 0, int_tdc: 0.0103, int_amex: 0.025, int_int: 0.03, fee_broxel: 0.0025 } };
+  const r = E.calcularCompensacion([{ producto: 'Crédito', monto: 215.12 }], cat, PAR, {});
+  cerca(r.com_trx, 10); cerca(r.iva_com_trx, 1.6);
+  cerca(r.comp_tdd, 0);                                                                                   // antes quedaba en −11.60
+  cerca(r.comp_tdc, 215.12 - 215.12 * 0.0135 * 1.16 - 11.6);
+  cerca(r.comp_total, r.comp_tdc); cerca(r.disp_total, r.comp_total); cerca(r.diferencia, 0);
+  // Mezcla de productos: cada trx lleva su cuota en su bloque (AMEX va al bloque AMEX); la suma no cambia.
+  const m = E.calcularCompensacion([{ producto: 'Débito', monto: 100 }, { producto: 'Crédito', monto: 100 }, { producto: 'American Express', monto: 100 }, { producto: 'Internacional', monto: 100 }], cat, PAR, {});
+  cerca(m.com_trx, 40); cerca(m.comp_tdd, 100 - 11.6); cerca(m.comp_amex, 100 - 11.6); cerca(m.comp_int, 100 - 11.6);
+  cerca(m.disp_amex, m.comp_amex); cerca(m.disp_total, m.disp_dom + m.disp_amex);
+});
