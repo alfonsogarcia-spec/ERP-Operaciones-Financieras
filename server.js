@@ -48,6 +48,7 @@ const L = require('./lib/ledger.js');
 const RC = require('./lib/reparto-comercio.js');
 const LD = require('./lib/layout-dispersado.js');
 const TC = require('./lib/tasas-comercio.js');
+const SB = require('./lib/sobretasa.js');
 const DN = require('./lib/datos-negocio.js');
 const DP = require('./lib/dispersion-pendiente.js');
 const UTIL = require('./lib/utilidad-panel.js');
@@ -1473,6 +1474,8 @@ async function computeCorte(fechaLiqIso) {
   for (const k of Object.keys(groups)) { const a = k.split('||')[1]; filasPorAfil.set(a, (filasPorAfil.get(a) || 0) + 1); }
   const consumido = new Map();        // cargo.id → monto ya aplicado en ESTE corte (entre filas)
   const cargosConFila = new Set();    // cargos que coincidieron con el grupo de alguna fila
+  // SOBRE TASA por financiamiento de TPV: convenios activos (se cobran ANTES que los cargos del ledger, como una tasa más; ver lib/sobretasa.js).
+  const convenios = await SB.activos(db), consumidoSob = new Map(), filasSobretasa = [];
   for (const k of Object.keys(groups)) {
     const arr = groups[k]; const sep = k.split('||'); const cliente = sep[0], afil = sep[1];
     afilesVistos.add(afil);
@@ -1485,9 +1488,15 @@ async function computeCorte(fechaLiqIso) {
     // TASAS POR COMERCIO: un comercio con CLABE propia puede tener tasas propias que sustituyen a la pactada (ver lib/tasas-comercio.js).
     const ctaCom = idGrupo ? RC.cuentasDeFila(cuentas, idGrupo, afil) : [];
     cat.comercios = TC.comerciosDeFila(ctaCom);
-    // 1ª pasada: SIN ajustes, para saber cuánto hay disponible en cada bolsa
+    // SOBRE TASA: sobre lo disponible SIN ajustes, cada convenio cobra su sobre tasa (+ IVA) hasta su saldo; de lo que quede cobra el ledger.
+    const bruto0 = convenios.length && idGrupo ? E.calcularCompensacion(arr, cat, params, {}) : null;
+    const sob = bruto0 ? SB.asignarEnFila({ convenios, txs: arr, fila: { idGrupo, afil }, fechaLiqIso, bolsa: { dom: bruto0.disp_dom, amex: bruto0.disp_amex }, consumido: consumidoSob, IVA: params.IVA })
+      : { asignaciones: [], dom: 0, amex: 0 };
+    if (sob.asignaciones.length) filasSobretasa.push({ afil, id_grupo: idGrupo, asignaciones: sob.asignaciones });
+    const ajSob = { sobretasa_dom: sob.dom, sobretasa_amex: sob.amex };
+    // 1ª pasada: sin cargos del ledger (pero ya con la sobre tasa), para saber cuánto hay disponible en cada bolsa
     // (DOM/AMEX) antes de cobrar nada — esto es lo máximo que se puede aplicar.
-    const bruto = E.calcularCompensacion(arr, cat, params, { financiamientos: 0, contracargos_dom: 0, contracargos_amex: 0 });
+    const bruto = E.calcularCompensacion(arr, cat, params, { financiamientos: 0, contracargos_dom: 0, contracargos_amex: 0, ...ajSob });
     const bolsaDom = Math.max(bruto.disp_dom, 0), bolsaAmex = Math.max(bruto.disp_amex, 0);
     // FIFO: cobra cargos del más antiguo al más nuevo hasta agotar la bolsa.
     // Si un cargo no cabe completo, se aplica lo que quepa (queda "Parcial" y
@@ -1509,6 +1518,8 @@ async function computeCorte(fechaLiqIso) {
       contracargo_solo_amex: resAmex.totContracargo,
       financiamiento_dom:  resDom.totFin,
       financiamiento_amex: resAmex.totFin,
+      ...ajSob,
+      ...(sob.asignaciones.length ? { sobretasas: sob.asignaciones } : {}),   // qué convenios cobraron en esta fila (para reportes y detalle transaccional)
     };
     const r = E.calcularCompensacion(arr, cat, params, ajustes);
     // REPARTO POR COMERCIO: el cálculo es del grupo; si algún comercio de la fila tiene CLABE propia, su parte sale a esa cuenta.
@@ -1518,7 +1529,8 @@ async function computeCorte(fechaLiqIso) {
       reparto = RC.repartir({
         txs: arr,
         cuentasComercio: ctaCom.map(c => ({ comercio: c.comercio, clabe: c.clabe, codigo_banco: bancoDe(c), banco: c.banco, beneficiario: c.razon_social_beneficiario || c.nombre_comercial || c.comercio, tasa_propia: cat.comercios.some(x => RC.norm(x.comercio) === RC.norm(c.comercio)) })),
-        calcular: sub => E.calcularCompensacion(sub, cat, params, {}),
+        // La sobre tasa de un convenio de comercio sale de la parte de ESE comercio (no se prorratea entre todos).
+        calcular: sub => { const ps = SB.parteDeTxs(sob.asignaciones, sub); return E.calcularCompensacion(sub, cat, params, { sobretasa_dom: ps.dom, sobretasa_amex: ps.amex }); },
         final: r,
         general: cuenta ? { clabe: cuenta.clabe, codigo_banco: cuenta.codigo_banco || bancoCod(cuenta.banco), banco: cuenta.banco, beneficiario: cuenta.razon_social_beneficiario || cuenta.nombre_comercial } : null,
       });
@@ -1554,7 +1566,7 @@ async function computeCorte(fechaLiqIso) {
       }
     }
   }
-  return { calculos, total_comp: E.round2(total_comp), total_disp: E.round2(total_disp), total_monto: E.round2(total_monto), n_trx: txs.length, cuadra, bloqueos, cc_no_aplicados: ccNoAplicados, aplicaciones };
+  return { calculos, total_comp: E.round2(total_comp), total_disp: E.round2(total_disp), total_monto: E.round2(total_monto), n_trx: txs.length, cuadra, bloqueos, cc_no_aplicados: ccNoAplicados, aplicaciones, sobretasas: filasSobretasa };
 }
 
 /* ============================================================================
@@ -2363,19 +2375,21 @@ async function crearCorteBorrador(iso, nombreUsuario) {
   await L.aplicarEnCorte(db, idCorte, c.aplicaciones);
   const aplicadas = c.aplicaciones.length;
   const montoAplicado = E.round2(c.aplicaciones.reduce((s, a) => s + a.monto_aplicado, 0));
+  // SOBRE TASA: asienta lo cobrado por cada convenio (queda 'Liquidada' al cubrir el monto financiado). El aviso por correo sale al notificar el corte.
+  const sobretasa = await SB.aplicarEnCorte(db, idCorte, iso, c.sobretasas);
   // ALERTAS: compara cada grupo contra su promedio histórico (mismo tipo de
   // día) y notifica si algo cayó >30%. Best-effort — nunca debe tumbar la
   // generación del corte.
   const alertasTrans = await evaluarAlertasTransaccionalidad(idCorte, c.calculos, iso).catch(e => { console.error('[alertas_transaccionalidad]', e.message); return []; });
-  return { idCorte, c, aplicadas, montoAplicado, alertasTrans };
+  return { idCorte, c, aplicadas, montoAplicado, alertasTrans, sobretasa };
 }
 app.post('/api/cortes', auth, requiereRol('admin', 'operador'), async (req, res) => {
   if (!dbReady(res)) return;
   const iso = (req.body || {}).fecha_liq; if (!iso) return res.status(400).json({ error: 'fecha_liq' });
-  const { idCorte, c, aplicadas, montoAplicado, alertasTrans } = await crearCorteBorrador(iso, req.user.nombre);
-  await bit(req, 'corte_generar', `${E.fmtFecha(E.parseFecha(iso))}, ${c.calculos.length} grupos${aplicadas?`, ledger: ${aplicadas} aplicaciones por ${montoAplicado}`:''}${alertasTrans.length?`, ⚠ ${alertasTrans.length} caída(s) de transaccionalidad`:''}`, { resource_type: 'corte', resource_id: idCorte });
+  const { idCorte, c, aplicadas, montoAplicado, alertasTrans, sobretasa } = await crearCorteBorrador(iso, req.user.nombre);
+  await bit(req, 'corte_generar', `${E.fmtFecha(E.parseFecha(iso))}, ${c.calculos.length} grupos${aplicadas?`, ledger: ${aplicadas} aplicaciones por ${montoAplicado}`:''}${sobretasa.aplicadas?`, sobre tasa TPV: ${sobretasa.aplicadas} cobro(s) por ${sobretasa.monto} + IVA ${sobretasa.iva}${sobretasa.liquidadas.length?` · liquidó ${sobretasa.liquidadas.map(x => x.folio).join(', ')}`:''}`:''}${alertasTrans.length?`, ⚠ ${alertasTrans.length} caída(s) de transaccionalidad`:''}`, { resource_type: 'corte', resource_id: idCorte });
   if (cardsHooks.alCortePOS) cardsHooks.alCortePOS({ idCorte, fecha_liq: iso, quien: req.user.nombre }).catch(() => { /* de mejor esfuerzo */ });
-  res.json({ id_corte: idCorte, contracargos_no_aplicados: c.cc_no_aplicados, ledger_aplicaciones: aplicadas, ledger_monto_aplicado: montoAplicado, alertas_transaccionalidad: alertasTrans });
+  res.json({ id_corte: idCorte, contracargos_no_aplicados: c.cc_no_aplicados, ledger_aplicaciones: aplicadas, ledger_monto_aplicado: montoAplicado, alertas_transaccionalidad: alertasTrans, sobretasa });
 });
 
 app.get('/api/cortes', auth, async (req, res) => {
@@ -2771,6 +2785,7 @@ app.post('/api/cortes/:id/rechazar', auth, requiereRol('admin', 'tesoreria'), as
   if (!['Borrador', 'Validado'].includes(c.estado)) return res.status(409).json({ error: 'transicion_invalida', estado: c.estado, mensaje: c.estado === 'Rechazado' ? 'Este corte ya fue rechazado.' : `Un corte ${c.estado} ya no se puede rechazar.` });
   // Libera todo lo que el corte había tomado: ledger (retenciones/contracargos → Pendiente) y pendientes de dispersión.
   await L.revertirCorte(db, id);
+  await SB.revertirCorte(db, id);
   await db.query('delete from corte_aplicaciones where corte_id=$1', [id]);
   await DP.revertirCorte(db, id);
   await db.query('delete from alertas_transaccionalidad where corte_id=$1', [id]).catch(() => { /* tabla opcional */ });
@@ -2914,7 +2929,7 @@ app.delete('/api/cortes', auth, requiereRol('admin', 'operador'), async (req, re
   // Revertir en el ledger TODAS las aplicaciones de TODOS los cortes antes de
   // borrarlos (cascade borraría corte_aplicaciones sin darnos chance de leerlas).
   const ids = (await db.query('select id_corte from cortes')).rows.map(r => r.id_corte);
-  for (const id of ids) { await L.revertirCorte(db, id); await DP.revertirCorte(db, id); }
+  for (const id of ids) { await L.revertirCorte(db, id); await SB.revertirCorte(db, id); await DP.revertirCorte(db, id); }
   // Las dispersiones_pendientes cuyo origen era uno de estos cortes pierden la
   // referencia (FK on delete set null) pero SIGUEN vivas — el monto no
   // dispersado no se pierde solo porque se borre el corte donde se originó.
@@ -2928,6 +2943,7 @@ app.delete('/api/cortes/:id', auth, requiereRol('admin', 'operador'), async (req
   if (!c) return res.status(404).json({ error: 'no_existe' });
   // Revertir en el ledger ANTES de borrar (delete cascadea corte_aplicaciones).
   await L.revertirCorte(db, id);
+  await SB.revertirCorte(db, id);
   await DP.revertirCorte(db, id);
   await db.query('delete from cortes where id_corte=$1', [id]);
   await bit(req, 'corte_baja', `estado ${c.estado}`, { resource_type: 'corte', resource_id: id });
@@ -3209,6 +3225,16 @@ app.get('/api/cortes/:id/layout-pendientes.xlsx', auth, async (req, res) => {
   enviarXLSX(res, `layout_RECUPERACION_corte_${c.id_corte}_${c.fli}.xlsx`, resultado.buf);
 });
 
+// «Corte» de la sobre tasa por financiamiento de TPV de UN corte: lo cobrado por convenio, lo acumulado y lo que falta (el mismo libro que se adjunta al correo).
+app.get('/api/cortes/:id/sobretasa.xlsx', auth, async (req, res) => {
+  if (!dbReady(res)) return;
+  const c = (await db.query('select *, fecha_liq_iso::text as fli from cortes where id_corte=$1', [parseInt(req.params.id, 10)])).rows[0];
+  if (!c) return res.status(404).json({ error: 'no_existe' });
+  const buf = await reporteSobretasaCorte(c);
+  if (!buf) return res.status(404).json({ error: 'sin_sobretasa', mensaje: 'Este corte no cobró sobre tasa de financiamiento de TPV.' });
+  await bit(req, 'reporte', `exportó corte de sobre tasa TPV, corte #${c.id_corte}`, { resource_type: 'corte', resource_id: c.id_corte });
+  enviarXLSX(res, `sobretasa_tpv_corte_${c.id_corte}_${c.fli}.xlsx`, buf);
+});
 app.get('/api/cortes/:id/reporte.xlsx', auth, async (req, res) => {
   if (!dbReady(res)) return;
   const c = (await db.query('select *, fecha_liq_iso::text as fli from cortes where id_corte=$1', [parseInt(req.params.id, 10)])).rows[0];
@@ -3270,6 +3296,14 @@ function ayudaDetalleTx(cat) {
   };
   return { IVA, grupoPorNombre, tasaPACPorProducto, cuotaPorTrx };
 }
+// Sobre tasa TPV (financiamiento) de cada transacción: reparte lo que la fila pagó entre sus transacciones; el redondeo es acumulado, así la suma de las
+// transacciones da exactamente lo cobrado. Devuelve null si la fila no pagó sobre tasa; si no, una función a la que se pasa cada transacción EN ORDEN (sin IVA).
+function sobretasaPorTrx(cc) {
+  const a = cc.ajustes ? (typeof cc.ajustes === 'string' ? JSON.parse(cc.ajustes) : cc.ajustes) : null;
+  const asig = a && a.sobretasas; if (!asig || !asig.length) return null;
+  let raw = 0, out = 0;
+  return t => { raw += SB.deTransaccion(asig, t); const objetivo = E.round2(raw), v = E.round2(objetivo - out); out = objetivo; return v; };
+}
 async function buildDetalleTransaccionalXLSX(corte, calculos, txs, cat) {
   const { IVA, grupoPorNombre, tasaPACPorProducto, cuotaPorTrx } = ayudaDetalleTx(cat);
   // Agrupar tx por (cliente, afil) — misma llave que usa computeCorte()
@@ -3292,7 +3326,8 @@ async function buildDetalleTransaccionalXLSX(corte, calculos, txs, cat) {
   const footer = `Polipay POS Settlement · Generado ${meta.hoy} por ${corte.creado_por || '—'}   ·   Todas las cifras en MXN`;
   // La columna «Cuota por trx» (costo por transacción, sin IVA) solo aparece donde se cobra: en la pestaña de esa afiliación y en el Resumen si alguna la tiene.
   // El IVA es el de la comisión más el de la cuota; Monto − comisión − cuota − IVA = Monto a dispersar.
-  const colsGrupoDe = conCuota => [
+  // La columna «Sobre tasa TPV» (financiamiento de terminales, sin IVA) solo aparece donde la afiliación la pagó en el corte; su IVA entra en la columna IVA.
+  const colsGrupoDe = (conCuota, conSob) => [
     { header: 'Fecha', width: 12, align: 'center' },
     { header: 'Hora', width: 10, align: 'center' },
     { header: 'Grupo cliente', width: 24, align: 'left' },
@@ -3304,48 +3339,54 @@ async function buildDetalleTransaccionalXLSX(corte, calculos, txs, cat) {
     { header: 'Monto', width: 14, numFmt: 'mxn' },
     { header: 'Comisión pactada', width: 16, numFmt: 'mxn' },
     ...(conCuota ? [{ header: 'Cuota por trx', width: 14, numFmt: 'mxn' }] : []),
+    ...(conSob ? [{ header: 'Sobre tasa TPV', width: 15, numFmt: 'mxn' }] : []),
     { header: 'IVA', width: 12, numFmt: 'mxn' },
     { header: 'Monto a dispersar', width: 18, numFmt: 'mxn' },
   ];
-  const colsResumenDe = conCuota => [
+  const colsResumenDe = (conCuota, conSob) => [
     { header: 'Grupo cliente', width: 30, align: 'left' },
     { header: 'Afiliación', width: 14, align: 'left' },
     { header: 'Transacciones', width: 14, align: 'right' },
     { header: 'Monto operado', width: 18, numFmt: 'mxn' },
     { header: 'Comisión pactada', width: 18, numFmt: 'mxn' },
     ...(conCuota ? [{ header: 'Cuota por trx', width: 16, numFmt: 'mxn' }] : []),
+    ...(conSob ? [{ header: 'Sobre tasa TPV', width: 16, numFmt: 'mxn' }] : []),
     { header: 'IVA', width: 14, numFmt: 'mxn' },
     { header: 'Monto a dispersar', width: 18, numFmt: 'mxn' },
   ];
   const resumenRows = [];
-  let totOp = 0, totCom = 0, totCuota = 0, totIVA = 0, totDisp = 0, totTx = 0, hayCuota = false;
+  let totOp = 0, totCom = 0, totCuota = 0, totSob = 0, totIVA = 0, totDisp = 0, totTx = 0, hayCuota = false, haySob = false;
   const hojasGrupo = [];
   for (const cc of calculos) {
     const nombreGrupo = cc.razon || cc.cliente || 'Sin grupo';
     const rawTx = (grupTx.get(nombreGrupo) || []).filter(t => String(t.afil) === String(cc.afil));
-    const rowsTx = []; let sMonto = 0, sCom = 0, sCuota = 0, sIVA = 0, sDisp = 0, conCuota = false;
+    const rowsTx = []; let sMonto = 0, sCom = 0, sCuota = 0, sSob = 0, sIVA = 0, sDisp = 0, conCuota = false, conSob = false;
+    const sobDe = sobretasaPorTrx(cc);
     for (const t of rawTx) {
       const monto = Number(t.monto) || 0;
       const tasa = tasaPACPorProducto(cc.id_grupo, cc.afil, t.producto, t.comercio);
       const com = E.round2(monto * tasa);
       const cuota = E.prodKey(t.producto) ? E.round2(cuotaPorTrx(cc.id_grupo, cc.afil, t.comercio)) : 0;
       if (cuota > 0) conCuota = true;
-      const iva = E.round2((com + cuota) * IVA);
-      const disp = E.round2(monto - com - cuota - iva);
-      rowsTx.push({ base: [t.fecha || '', t.hora || '', nombreGrupo, t.afil || '', t.producto || '', t.referencia || '', t.autorizacion || '', t.comercio || '', monto, com], cuota, cola: [iva, disp] });
-      sMonto += monto; sCom += com; sCuota += cuota; sIVA += iva; sDisp += disp;
+      const sob = sobDe ? sobDe(t) : 0;
+      if (sob > 0) conSob = true;
+      const iva = E.round2((com + cuota + sob) * IVA);
+      const disp = E.round2(monto - com - cuota - sob - iva);
+      rowsTx.push({ base: [t.fecha || '', t.hora || '', nombreGrupo, t.afil || '', t.producto || '', t.referencia || '', t.autorizacion || '', t.comercio || '', monto, com], cuota, sob, cola: [iva, disp] });
+      sMonto += monto; sCom += com; sCuota += cuota; sSob += sob; sIVA += iva; sDisp += disp;
     }
     // Cada afiliación en su propia pestaña. Nombre: "<Grupo> <Afil>"
     // (uniqueSheetName trunca a 31 chars por Excel y desambigua duplicados).
     hojasGrupo.push({
       name: uniqueSheetName(nombreGrupo + ' ' + cc.afil),
-      columns: colsGrupoDe(conCuota),
-      rows: rowsTx.map(r => [...r.base, ...(conCuota ? [r.cuota] : []), ...r.cola]),
-      total: ['', '', '', '', '', '', '', 'TOTAL', E.round2(sMonto), E.round2(sCom), ...(conCuota ? [E.round2(sCuota)] : []), E.round2(sIVA), E.round2(sDisp)],
+      columns: colsGrupoDe(conCuota, conSob),
+      rows: rowsTx.map(r => [...r.base, ...(conCuota ? [r.cuota] : []), ...(conSob ? [r.sob] : []), ...r.cola]),
+      total: ['', '', '', '', '', '', '', 'TOTAL', E.round2(sMonto), E.round2(sCom), ...(conCuota ? [E.round2(sCuota)] : []), ...(conSob ? [E.round2(sSob)] : []), E.round2(sIVA), E.round2(sDisp)],
     });
-    resumenRows.push({ base: [nombreGrupo, cc.afil, rawTx.length, E.round2(sMonto), E.round2(sCom)], cuota: E.round2(sCuota), cola: [E.round2(sIVA), E.round2(sDisp)] });
+    resumenRows.push({ base: [nombreGrupo, cc.afil, rawTx.length, E.round2(sMonto), E.round2(sCom)], cuota: E.round2(sCuota), sob: E.round2(sSob), cola: [E.round2(sIVA), E.round2(sDisp)] });
     if (conCuota) hayCuota = true;
-    totOp += sMonto; totCom += sCom; totCuota += sCuota; totIVA += sIVA; totDisp += sDisp; totTx += rawTx.length;
+    if (conSob) haySob = true;
+    totOp += sMonto; totCom += sCom; totCuota += sCuota; totSob += sSob; totIVA += sIVA; totDisp += sDisp; totTx += rawTx.length;
   }
   // Detalle bancario — mismas órdenes SPEI que el layout, filtradas al grupo.
   // DOM: concepto por afiliación + monto disp_dom. AMEX: concepto CPPXAMEX + disp_amex.
@@ -3386,8 +3427,8 @@ async function buildDetalleTransaccionalXLSX(corte, calculos, txs, cat) {
     meta: metaComun,
     footer,
     sheets: [
-      { name: 'Resumen', columns: colsResumenDe(hayCuota), rows: resumenRows.map(r => [...r.base, ...(hayCuota ? [r.cuota] : []), ...r.cola]),
-        total: ['TOTAL', '', totTx, E.round2(totOp), E.round2(totCom), ...(hayCuota ? [E.round2(totCuota)] : []), E.round2(totIVA), E.round2(totDisp)] },
+      { name: 'Resumen', columns: colsResumenDe(hayCuota, haySob), rows: resumenRows.map(r => [...r.base, ...(hayCuota ? [r.cuota] : []), ...(haySob ? [r.sob] : []), ...r.cola]),
+        total: ['TOTAL', '', totTx, E.round2(totOp), E.round2(totCom), ...(hayCuota ? [E.round2(totCuota)] : []), ...(haySob ? [E.round2(totSob)] : []), E.round2(totIVA), E.round2(totDisp)] },
       ...hojasGrupo,
       hojaBanco,
     ],
@@ -3411,30 +3452,37 @@ async function buildDetalleTransaccionalHistoricoXLSX({ cortes, cal, txs, cat, c
   const lineas = function* (llenar) {
     for (const cc of cal) {
       const nombreGrupo = cc.razon || cc.cliente || 'Sin grupo';
+      const sobDe = sobretasaPorTrx(cc);      // el reparto de la sobre tasa entre las transacciones de ESTE corte y afiliación
       for (const t of (txPor.get(`${cc._fli}||${nombreGrupo}||${cc.afil}`) || [])) {
         const monto = Number(t.monto) || 0;
         const com = E.round2(monto * tasaPACPorProducto(cc.id_grupo, cc.afil, t.producto, t.comercio));
         const cuota = cuotaDe(cc, t);
-        const iva = E.round2((com + cuota) * IVA);
-        yield llenar(cc, nombreGrupo, t, monto, com, cuota, iva, E.round2(monto - com - cuota - iva));
+        const sob = sobDe ? sobDe(t) : 0;
+        const iva = E.round2((com + cuota + sob) * IVA);
+        yield llenar(cc, nombreGrupo, t, monto, com, cuota, sob, iva, E.round2(monto - com - cuota - sob - iva));
       }
     }
   };
+  let totSob = 0, haySob = false;
   for (const cc of cal) {
     const nombreGrupo = cc.razon || cc.cliente || 'Sin grupo';
-    let n = 0, sMonto = 0, sCom = 0, sCuota = 0, sIVA = 0, sDisp = 0;
+    let n = 0, sMonto = 0, sCom = 0, sCuota = 0, sSob = 0, sIVA = 0, sDisp = 0;
+    const sobDe = sobretasaPorTrx(cc);
     for (const t of (txPor.get(`${cc._fli}||${nombreGrupo}||${cc.afil}`) || [])) {
       const monto = Number(t.monto) || 0;
       const com = E.round2(monto * tasaPACPorProducto(cc.id_grupo, cc.afil, t.producto, t.comercio));
       const cuota = cuotaDe(cc, t);
-      const iva = E.round2((com + cuota) * IVA);
-      n++; sMonto += monto; sCom += com; sCuota += cuota; sIVA += iva; sDisp += E.round2(monto - com - cuota - iva);
+      const sob = sobDe ? sobDe(t) : 0;
+      const iva = E.round2((com + cuota + sob) * IVA);
+      n++; sMonto += monto; sCom += com; sCuota += cuota; sSob += sob; sIVA += iva; sDisp += E.round2(monto - com - cuota - sob - iva);
     }
     if (sCuota > 0) hayCuota = true;
-    resumen.push({ base: [`#${cc._corte}`, cc._fli, nombreGrupo, cc.afil, n, E.round2(sMonto), E.round2(sCom)], cuota: E.round2(sCuota), cola: [E.round2(sIVA), E.round2(sDisp)] });
-    totTx += n; totOp += sMonto; totCom += sCom; totCuota += sCuota; totIVA += sIVA; totDisp += sDisp;
+    if (sSob > 0) haySob = true;
+    resumen.push({ base: [`#${cc._corte}`, cc._fli, nombreGrupo, cc.afil, n, E.round2(sMonto), E.round2(sCom)], cuota: E.round2(sCuota), sob: E.round2(sSob), cola: [E.round2(sIVA), E.round2(sDisp)] });
+    totTx += n; totOp += sMonto; totCom += sCom; totCuota += sCuota; totSob += sSob; totIVA += sIVA; totDisp += sDisp;
   }
   const colCuota = ancho => hayCuota ? [{ header: 'Cuota por trx', width: ancho, numFmt: 'mxn' }] : [];   // solo si alguna afiliación cobra costo por transacción
+  const colSob = ancho => haySob ? [{ header: 'Sobre tasa TPV', width: ancho, numFmt: 'mxn' }] : [];         // solo si algún corte del rango cobró sobre tasa de financiamiento de TPV
   const meta = X.metaCorte({ fli: null });
   return X.buildPolipayXLSXStream({
     title: 'Detalle transaccional · histórico de cortes' + (cliente ? ' · ' + cliente : ''),
@@ -3445,19 +3493,19 @@ async function buildDetalleTransaccionalHistoricoXLSX({ cortes, cal, txs, cat, c
         { header: 'Corte', width: 9, align: 'center' }, { header: 'Fecha liq.', width: 12, align: 'center' },
         { header: 'Grupo cliente', width: 30, align: 'left' }, { header: 'Afiliación', width: 14, align: 'left' },
         { header: 'Transacciones', width: 14, align: 'right' }, { header: 'Monto operado', width: 18, numFmt: 'mxn' },
-        { header: 'Comisión pactada', width: 18, numFmt: 'mxn' }, ...colCuota(16), { header: 'IVA', width: 14, numFmt: 'mxn' }, { header: 'Monto a dispersar', width: 18, numFmt: 'mxn' },
-      ], rows: resumen.map(r => [...r.base, ...(hayCuota ? [r.cuota] : []), ...r.cola]),
-        total: ['TOTAL', '', '', '', totTx, E.round2(totOp), E.round2(totCom), ...(hayCuota ? [E.round2(totCuota)] : []), E.round2(totIVA), E.round2(totDisp)] },
+        { header: 'Comisión pactada', width: 18, numFmt: 'mxn' }, ...colCuota(16), ...colSob(16), { header: 'IVA', width: 14, numFmt: 'mxn' }, { header: 'Monto a dispersar', width: 18, numFmt: 'mxn' },
+      ], rows: resumen.map(r => [...r.base, ...(hayCuota ? [r.cuota] : []), ...(haySob ? [r.sob] : []), ...r.cola]),
+        total: ['TOTAL', '', '', '', totTx, E.round2(totOp), E.round2(totCom), ...(hayCuota ? [E.round2(totCuota)] : []), ...(haySob ? [E.round2(totSob)] : []), E.round2(totIVA), E.round2(totDisp)] },
       { name: 'Detalle transaccional', columns: [
         { header: 'Corte', width: 9, align: 'center' }, { header: 'Fecha liq.', width: 12, align: 'center' },
         { header: 'Fecha', width: 12, align: 'center' }, { header: 'Hora', width: 10, align: 'center' },
         { header: 'Grupo cliente', width: 24, align: 'left' }, { header: 'Afiliación', width: 14, align: 'left' },
         { header: 'Producto', width: 12, align: 'center' }, { header: 'Referencia', width: 18, align: 'left' },
         { header: 'Autorización', width: 14, align: 'center' }, { header: 'Comercio', width: 26, align: 'left' },
-        { header: 'Monto', width: 14, numFmt: 'mxn' }, { header: 'Comisión pactada', width: 16, numFmt: 'mxn' }, ...colCuota(14),
+        { header: 'Monto', width: 14, numFmt: 'mxn' }, { header: 'Comisión pactada', width: 16, numFmt: 'mxn' }, ...colCuota(14), ...colSob(15),
         { header: 'IVA', width: 12, numFmt: 'mxn' }, { header: 'Monto a dispersar', width: 18, numFmt: 'mxn' },
-      ], rows: lineas((cc, grupo, t, monto, com, cuota, iva, disp) => [`#${cc._corte}`, cc._fli, t.fecha || '', t.hora || '', grupo, t.afil || '', t.producto || '', t.referencia || '', t.autorizacion || '', t.comercio || '', monto, com, ...(hayCuota ? [cuota] : []), iva, disp]),
-        total: ['', '', '', '', '', '', '', '', '', 'TOTAL', E.round2(totOp), E.round2(totCom), ...(hayCuota ? [E.round2(totCuota)] : []), E.round2(totIVA), E.round2(totDisp)] },
+      ], rows: lineas((cc, grupo, t, monto, com, cuota, sob, iva, disp) => [`#${cc._corte}`, cc._fli, t.fecha || '', t.hora || '', grupo, t.afil || '', t.producto || '', t.referencia || '', t.autorizacion || '', t.comercio || '', monto, com, ...(hayCuota ? [cuota] : []), ...(haySob ? [sob] : []), iva, disp]),
+        total: ['', '', '', '', '', '', '', '', '', 'TOTAL', E.round2(totOp), E.round2(totCom), ...(hayCuota ? [E.round2(totCuota)] : []), ...(haySob ? [E.round2(totSob)] : []), E.round2(totIVA), E.round2(totDisp)] },
     ],
   });
 }
@@ -3480,7 +3528,10 @@ async function buildReporteXLSX(c, cal, opts = {}) {
   const ccOf  = x => { const a = aj(x); return (Number(a.contracargo_solo_dom || 0) + Number(a.contracargo_solo_amex || 0)); };
   const finOf = x => { const a = aj(x); return (Number(a.financiamiento_dom || 0) + Number(a.financiamiento_amex || 0)); };
   const pre = hist ? ['Corte','Fecha liq.'] : [];
-  const head = [...pre, 'Grupo','Afiliación','Concepto','Monto','Débito','Crédito','American Express','Internacional','A Compensar','Banca + IVA','Contracargos','Retenciones','A Dispersar','Diferencia'];
+  // Sobre tasa por financiamiento de TPV (tasa pactada + sobre tasa, + IVA): la columna y la hoja con su detalle solo salen si algún grupo del reporte la pagó.
+  const sobOf = x => Number(x.calc.sobretasa || 0) + Number(x.calc.iva_sobretasa || 0);
+  const haySob = cal.some(x => sobOf(x) > 0.004);
+  const head = [...pre, 'Grupo','Afiliación','Concepto','Monto','Débito','Crédito','American Express','Internacional','A Compensar','Banca + IVA',...(haySob ? ['Sobre tasa TPV + IVA'] : []),'Contracargos','Retenciones','A Dispersar','Diferencia'];
   const dataRows = cal.map(x => { const r = x.calc; return [
     ...(hist ? [`#${x._corte}`, x._fli] : []),
     x.razon,
@@ -3493,6 +3544,7 @@ async function buildReporteXLSX(c, cal, opts = {}) {
     E.round2(r.m_int),
     E.round2(r.comp_total),
     E.round2(r.banca + r.iva_banca),
+    ...(haySob ? [E.round2(sobOf(x))] : []),
     E.round2(ccOf(x)),
     E.round2(finOf(x)),
     E.round2(r.disp_total),
@@ -3511,6 +3563,7 @@ async function buildReporteXLSX(c, cal, opts = {}) {
     E.round2(cal.reduce((s,x)=>s+Number(x.calc.m_int||0),0)),
     sumarFilas ? sum(r => r.comp_total) : Number(c.total_comp),
     E.round2(sumaBanca),
+    ...(haySob ? [E.round2(cal.reduce((s, x) => s + sobOf(x), 0))] : []),
     E.round2(sumaCC),
     E.round2(sumaFin),
     sumarFilas ? sum(r => r.disp_total) : Number(c.total_disp),
@@ -3538,7 +3591,7 @@ async function buildReporteXLSX(c, cal, opts = {}) {
     ...(hist ? [{ width: 9 }, { width: 12 }] : []),
     { width: 24 }, { width: 13 }, { width: 24 }, { width: 15 },
     { width: 14 }, { width: 13 }, { width: 13 }, { width: 13 },
-    { width: 15 }, { width: 14 }, { width: 14 }, { width: 14 },
+    { width: 15 }, { width: 14 }, ...(haySob ? [{ width: 16 }] : []), { width: 14 }, { width: 14 },
     { width: 15 }, { width: 13 },
   ];
 
@@ -3612,6 +3665,25 @@ async function buildReporteXLSX(c, cal, opts = {}) {
   const rp = ws.addRow([`Polipay POS Settlement · Generado ${hoyStr} por ${c.creado_por || '—'}   ·   Todas las cifras en MXN`]);
   const pieRow = rp.number; ws.mergeCells(`A${pieRow}:${ULT}${pieRow}`);
   setStyle(rp, { height: 25.5, font: { color: { argb: GRIS_META }, size: 8, name: FONT_NAME }, align: { horizontal: 'left', vertical: 'top', indent: 1 } });
+
+  // Hoja con el detalle de la sobre tasa por convenio (financiamiento de TPV): qué se cobró, cuánto falta y cuáles se liquidaron en el corte.
+  if (haySob) {
+    const w2 = wb.addWorksheet('Sobre tasa TPV', { views: [{ state: 'frozen', ySplit: 1 }] });
+    const h2 = [...pre, 'Grupo', 'Afiliación', 'Folio', 'Comercio', 'Monto operado', 'Sobre tasa', 'Sobre tasa cobrada', 'IVA', 'Total descontado', 'Saldo por recuperar', 'Estatus'];
+    w2.columns = [...(hist ? [{ width: 9 }, { width: 12 }] : []), { width: 26 }, { width: 13 }, { width: 18 }, { width: 22 }, { width: 16 }, { width: 11 }, { width: 17 }, { width: 13 }, { width: 17 }, { width: 18 }, { width: 14 }];
+    const hr = w2.addRow(h2); hr.height = 26;
+    h2.forEach((_, i) => { const cl = hr.getCell(i + 1); cl.fill = fill(AZUL_HEADER); cl.font = { name: FONT_NAME, color: { argb: BLANCO }, bold: true, size: 10 }; cl.alignment = { horizontal: i < TXT - 1 + 2 ? 'left' : 'center', vertical: 'middle', indent: 1 }; });
+    let tS = 0, tI = 0;
+    for (const x of cal) for (const a of (aj(x).sobretasas || [])) {
+      tS += a.monto; tI += a.iva;
+      const rw = w2.addRow([...(hist ? [`#${x._corte}`, x._fli] : []), x.razon, String(x.afil), a.folio || '', a.comercio || 'Todos', E.round2(a.base_dom + a.base_amex), a.tasa, E.round2(a.monto), E.round2(a.iva), E.round2(a.monto + a.iva), E.round2(a.saldo_despues), a.liquida ? 'Liquidada' : 'Activa']);
+      rw.eachCell((cl, col) => { cl.font = { name: FONT_NAME, color: { argb: NEGRO_TXT }, size: 10 }; const num = col > pre.length + 4; if (num && col <= pre.length + 10) cl.numFmt = col === pre.length + 6 ? '0.000%' : NUMFMT; if (num) cl.alignment = { horizontal: 'right' }; });
+    }
+    const tr = w2.addRow([...pre.map(() => ''), 'TOTAL', '', '', '', '', '', E.round2(tS), E.round2(tI), E.round2(tS + tI), '', '']);
+    tr.eachCell((cl, col) => { cl.font = { name: FONT_NAME, color: { argb: NEGRO_TXT }, bold: true, size: 10 }; if (col > pre.length + 6 && col <= pre.length + 10) cl.numFmt = NUMFMT; cl.border = { top: { style: 'thin', color: { argb: 'FFE4E6E7' } } }; });
+    w2.addRow(['']).height = 8;
+    w2.addRow(['La sobre tasa se descuenta además de la tasa pactada, más IVA, hasta recuperar el monto financiado de las terminales (el IVA no abona al monto).']).font = { name: FONT_NAME, color: { argb: GRIS_META }, size: 8 };
+  }
 
   const buf = await wb.xlsx.writeBuffer();
   return Buffer.from(buf);
@@ -4705,6 +4777,180 @@ async function folioFIN(db) {
   return 'FIN-' + y + '-' + String((r.rows[0].m || 0) + 1).padStart(6, '0');
 }
 
+/* ============================================================================
+   SOBRE TASA POR FINANCIAMIENTO DE TPV  (lógica en lib/sobretasa.js)
+   Convenios: terminales vendidas a un grupo (o comercio) que se recuperan con una sobre tasa sumada a la tasa pactada en cada corte, + IVA, hasta cubrir
+   cantidad × precio unitario. El cobro lo hace computeCorte (aparece en el desglose, el reporte por cliente, el detalle transaccional y el correo del
+   corte); aquí se administran los convenios, su estado de cuenta, su reporte y los avisos.
+   ========================================================================= */
+const SOBRETASA_COLS = `id, folio, id_grupo, grupo_cliente, numero_afiliacion, comercio, concepto, cantidad_terminales, precio_unitario, monto_total, sobretasa, monto_cobrado, iva_cobrado, estatus,
+  fecha_inicio::text as fecha_inicio, fecha_liquidada::text as fecha_liquidada, liquidada_en_corte_id, aviso_casi_at, aviso_liquidada_at, motivo_cancelacion, creado_por, creado_at`;
+const sobretasaFila = r => {
+  const total = Number(r.monto_total), cobrado = Number(r.monto_cobrado);
+  return { ...r, id_grupo: Number(r.id_grupo), cantidad_terminales: Number(r.cantidad_terminales), precio_unitario: Number(r.precio_unitario), monto_total: total, sobretasa: Number(r.sobretasa),
+    monto_cobrado: cobrado, iva_cobrado: Number(r.iva_cobrado), saldo: E.round2(Math.max(total - cobrado, 0)), avance: total > 0 ? Math.min(1, cobrado / total) : 0 };
+};
+// Cuánto tardaría en recuperarse al ritmo de los últimos 45 días de operación del alcance del convenio (referencia, no compromiso).
+async function proyeccionSobretasa(c) {
+  if (c.estatus !== 'Activa' || !(c.saldo > 0)) return null;
+  const g = (await getGrupos()).find(x => Number(x.id_grupo) === Number(c.id_grupo)); if (!g) return null;
+  const vals = [String(g.nombre_cliente).trim().toLowerCase()]; let extra = '';
+  if (c.numero_afiliacion) { vals.push(String(c.numero_afiliacion)); extra += ` and numero_afiliacion=$${vals.length}`; }
+  if (c.comercio) { vals.push(String(c.comercio).trim().toLowerCase()); extra += ` and lower(trim(comercio))=$${vals.length}`; }
+  const r = (await db.query(`select coalesce(sum(monto),0) as m, count(distinct fecha_liq)::int as d from transacciones where lower(trim(cliente))=$1 and fecha_liq >= (now()::date - 45) and upper(estatus)='APROBADO'${extra}`, vals)).rows[0];
+  if (!r || !r.d || !(Number(r.m) > 0)) return null;
+  const diario = Number(r.m) / r.d, cobro = diario * c.sobretasa;
+  return { volumen_diario: E.round2(diario), cobro_diario: E.round2(cobro), cortes_estimados: cobro > 0 ? Math.ceil(c.saldo / cobro) : null, dias_base: r.d };
+}
+async function movimientosSobretasa(id) {
+  const rows = (await db.query(
+    `select a.corte_id, c.fecha_liq_iso::text as fecha, c.estado, a.numero_afiliacion as afil, a.tasa, a.base_dom, a.base_amex, a.monto_dom, a.monto_amex, a.monto, a.iva
+       from sobretasa_aplicaciones a join cortes c on c.id_corte = a.corte_id where a.sobretasa_id = $1 order by a.corte_id, a.numero_afiliacion`, [id])).rows;
+  let acum = 0;
+  return rows.map(r => { acum += Number(r.monto); return { corte_id: r.corte_id, fecha: r.fecha, estado: r.estado, afil: r.afil, tasa: Number(r.tasa), base: E.round2(Number(r.base_dom) + Number(r.base_amex)),
+    monto: E.round2(Number(r.monto)), iva: E.round2(Number(r.iva)), acumulado: E.round2(acum) }; });
+}
+const sobretasaPorId = async id => { const r = (await db.query(`select ${SOBRETASA_COLS} from sobretasas where id=$1`, [id])).rows[0]; return r ? sobretasaFila(r) : null; };
+
+// Opciones del formulario: afiliaciones del grupo y comercios que han operado con él (últimos 90 días).
+app.get('/api/sobretasas/opciones', auth, async (req, res) => {
+  if (!dbReady(res)) return;
+  const idGrupo = parseInt(req.query.id_grupo, 10); if (!idGrupo) return res.status(400).json({ error: 'id_grupo' });
+  const g = (await getGrupos()).find(x => Number(x.id_grupo) === idGrupo); if (!g) return res.status(404).json({ error: 'no_existe' });
+  const razon = new Map((await getAfiliaciones()).map(a => [String(a.numero_afiliacion), a.razon_social || '']));
+  const afiliaciones = (await getAfilGrupo()).filter(a => Number(a.id_grupo) === idGrupo).map(a => ({ numero_afiliacion: String(a.numero_afiliacion), razon_social: razon.get(String(a.numero_afiliacion)) || '' }));
+  const comercios = (await db.query("select distinct comercio from transacciones where lower(trim(cliente))=$1 and comercio is not null and comercio<>'' and fecha_liq >= (now()::date - 90) order by comercio limit 300", [String(g.nombre_cliente).trim().toLowerCase()])).rows.map(r => r.comercio);
+  res.json({ grupo: g.nombre_cliente, afiliaciones, comercios });
+});
+app.get('/api/sobretasas', auth, async (req, res) => {
+  if (!dbReady(res)) return;
+  const f = req.query || {}, conds = [], vals = [];
+  if (f.estatus) { vals.push(String(f.estatus)); conds.push(`estatus=$${vals.length}`); }
+  if (f.id_grupo) { vals.push(parseInt(f.id_grupo, 10)); conds.push(`id_grupo=$${vals.length}`); }
+  const rows = (await db.query(`select ${SOBRETASA_COLS} from sobretasas${conds.length ? ' where ' + conds.join(' and ') : ''} order by (estatus='Activa') desc, id desc limit 1000`, vals)).rows.map(sobretasaFila);
+  for (const r of rows) r.proyeccion = await proyeccionSobretasa(r).catch(() => null);
+  const act = rows.filter(r => r.estatus === 'Activa');
+  res.json({ convenios: rows, resumen: {
+    activas: act.length, por_recuperar: E.round2(act.reduce((s, r) => s + r.saldo, 0)),
+    cobrado: E.round2(rows.reduce((s, r) => s + r.monto_cobrado, 0)), iva_cobrado: E.round2(rows.reduce((s, r) => s + r.iva_cobrado, 0)),
+    liquidadas: rows.filter(r => r.estatus === 'Liquidada').length, pausadas: rows.filter(r => r.estatus === 'Pausada').length } });
+});
+app.post('/api/sobretasas', auth, requiereRol('admin', 'operador'), async (req, res) => {
+  if (!dbReady(res)) return;
+  const n = SB.normalizar(req.body || {});
+  if (!n.ok) return res.status(400).json({ error: 'datos_invalidos', mensaje: n.errores.join(' '), errores: n.errores });
+  const v = n.valores;
+  const g = (await getGrupos()).find(x => Number(x.id_grupo) === v.id_grupo);
+  if (!g) return res.status(400).json({ error: 'grupo_no_existe', mensaje: 'Ese grupo de cliente no existe.' });
+  if (v.numero_afiliacion && !(await getAfilGrupo()).some(a => Number(a.id_grupo) === v.id_grupo && String(a.numero_afiliacion) === v.numero_afiliacion))
+    return res.status(400).json({ error: 'afiliacion_ajena', mensaje: 'Esa afiliación no pertenece al grupo elegido.' });
+  const folio = await SB.folioNuevo(db);
+  const ins = (await db.query(
+    `insert into sobretasas(folio, id_grupo, grupo_cliente, numero_afiliacion, comercio, concepto, cantidad_terminales, precio_unitario, monto_total, sobretasa, fecha_inicio, creado_por)
+     values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id`,
+    [folio, v.id_grupo, g.nombre_cliente, v.numero_afiliacion, v.comercio, v.concepto, v.cantidad_terminales, v.precio_unitario, v.monto_total, v.sobretasa, v.fecha_inicio, req.user.nombre])).rows[0];
+  await bit(req, 'sobretasa_alta', `${folio} · ${g.nombre_cliente}${v.numero_afiliacion ? ' · afil ' + v.numero_afiliacion : ''}${v.comercio ? ' · ' + v.comercio : ''}: ${v.cantidad_terminales} terminal(es) × ${v.precio_unitario} = ${v.monto_total}, sobre tasa ${(v.sobretasa * 100).toFixed(3)} %`, { resource_type: 'sobretasa', resource_id: ins.id });
+  res.json(await sobretasaPorId(ins.id));
+});
+// Reporte de todos los convenios (resumen + movimientos por corte). Antes de /:id para que Express no lo tome como id.
+async function armarReporteSobretasa(q) {
+  const conds = [], vals = [];
+  if (q.estatus) { vals.push(String(q.estatus)); conds.push(`estatus=$${vals.length}`); }
+  if (q.id_grupo) { vals.push(parseInt(q.id_grupo, 10)); conds.push(`id_grupo=$${vals.length}`); }
+  const conv = (await db.query(`select ${SOBRETASA_COLS} from sobretasas${conds.length ? ' where ' + conds.join(' and ') : ''} order by id`, vals)).rows.map(sobretasaFila);
+  const meta = X.metaCorte({ fli: null });
+  const PCT = '0.000%';
+  const resumen = {
+    name: 'Convenios', columns: [
+      { header: 'Folio', width: 18, align: 'left' }, { header: 'Grupo cliente', width: 28, align: 'left' }, { header: 'Afiliación', width: 14, align: 'left' }, { header: 'Comercio', width: 22, align: 'left' },
+      { header: 'Concepto', width: 34, align: 'left' }, { header: 'Terminales', width: 11, align: 'right' }, { header: 'Precio unitario', width: 16, numFmt: 'mxn' }, { header: 'Monto a recuperar', width: 18, numFmt: 'mxn' },
+      { header: 'Sobre tasa', width: 11, numFmt: PCT }, { header: 'Cobrado', width: 16, numFmt: 'mxn' }, { header: 'IVA cobrado', width: 14, numFmt: 'mxn' }, { header: 'Saldo por recuperar', width: 18, numFmt: 'mxn' },
+      { header: 'Avance', width: 10, numFmt: '0%' }, { header: 'Estatus', width: 12, align: 'center' }, { header: 'Inicio', width: 12, align: 'center' }, { header: 'Liquidada', width: 12, align: 'center' },
+    ],
+    rows: conv.map(c => [c.folio, c.grupo_cliente || '', c.numero_afiliacion || 'Todas', c.comercio || 'Todos', c.concepto || '', c.cantidad_terminales, c.precio_unitario, c.monto_total, c.sobretasa, c.monto_cobrado, c.iva_cobrado, c.saldo, c.avance, c.estatus, c.fecha_inicio || '', c.fecha_liquidada || '']),
+    total: ['TOTAL', '', '', '', '', conv.reduce((s, c) => s + c.cantidad_terminales, 0), '', E.round2(conv.reduce((s, c) => s + c.monto_total, 0)), '', E.round2(conv.reduce((s, c) => s + c.monto_cobrado, 0)),
+      E.round2(conv.reduce((s, c) => s + c.iva_cobrado, 0)), E.round2(conv.reduce((s, c) => s + c.saldo, 0)), '', '', '', ''],
+  };
+  const movs = [];
+  for (const c of conv) for (const m of await movimientosSobretasa(c.id)) movs.push([c.folio, c.grupo_cliente || '', `#${m.corte_id}`, m.fecha, m.afil, m.base, m.tasa, m.monto, m.iva, E.round2(m.monto + m.iva), m.acumulado, E.round2(c.monto_total - m.acumulado)]);
+  const detalle = {
+    name: 'Cobros por corte', columns: [
+      { header: 'Folio', width: 18, align: 'left' }, { header: 'Grupo cliente', width: 28, align: 'left' }, { header: 'Corte', width: 9, align: 'center' }, { header: 'Fecha liq.', width: 12, align: 'center' },
+      { header: 'Afiliación', width: 14, align: 'left' }, { header: 'Monto operado', width: 18, numFmt: 'mxn' }, { header: 'Sobre tasa', width: 11, numFmt: PCT }, { header: 'Sobre tasa cobrada', width: 18, numFmt: 'mxn' },
+      { header: 'IVA', width: 14, numFmt: 'mxn' }, { header: 'Total descontado', width: 18, numFmt: 'mxn' }, { header: 'Acumulado cobrado', width: 18, numFmt: 'mxn' }, { header: 'Saldo después', width: 18, numFmt: 'mxn' },
+    ],
+    rows: movs,
+    total: ['TOTAL', '', '', '', '', '', '', E.round2(movs.reduce((s, r) => s + r[7], 0)), E.round2(movs.reduce((s, r) => s + r[8], 0)), E.round2(movs.reduce((s, r) => s + r[9], 0)), '', ''],
+  };
+  return { conv, buf: await X.buildPolipayXLSX({ title: 'Sobre tasa · financiamiento de TPV', meta: `Convenios ${conv.length}   ·   Generado ${meta.hoy}`, footer: `Polipay POS Settlement · Generado ${meta.hoy}   ·   Todas las cifras en MXN · la sobre tasa se descuenta además de la tasa pactada, más IVA`, sheets: [resumen, detalle] }) };
+}
+app.get('/api/sobretasas/reporte.xlsx', auth, async (req, res) => {
+  if (!dbReady(res)) return;
+  const { conv, buf } = await armarReporteSobretasa(req.query || {});
+  await bit(req, 'reporte', `exportó reporte de sobre tasa TPV (${conv.length} convenios)`);
+  enviarXLSX(res, 'sobretasa_tpv_convenios.xlsx', buf);
+});
+app.get('/api/sobretasas/:id', auth, async (req, res) => {
+  if (!dbReady(res)) return;
+  const c = await sobretasaPorId(parseInt(req.params.id, 10)); if (!c) return res.status(404).json({ error: 'no_existe' });
+  res.json({ ...c, movimientos: await movimientosSobretasa(c.id), proyeccion: await proyeccionSobretasa(c).catch(() => null) });
+});
+// Estado de cuenta de un convenio (xlsx): lo mismo que el reporte general pero de un solo convenio.
+app.get('/api/sobretasas/:id/estado-cuenta.xlsx', auth, async (req, res) => {
+  if (!dbReady(res)) return;
+  const id = parseInt(req.params.id, 10); const c = await sobretasaPorId(id); if (!c) return res.status(404).json({ error: 'no_existe' });
+  const movs = await movimientosSobretasa(id), meta = X.metaCorte({ fli: null });
+  const buf = await X.buildPolipayXLSX({
+    title: `Estado de cuenta · sobre tasa TPV · ${c.folio}`,
+    meta: `${c.grupo_cliente || ''}${c.numero_afiliacion ? ' · afil ' + c.numero_afiliacion : ''}${c.comercio ? ' · ' + c.comercio : ''}   ·   ${c.cantidad_terminales} terminal(es) × ${mxnTxt(c.precio_unitario)} = ${mxnTxt(c.monto_total)}   ·   Sobre tasa ${(c.sobretasa * 100).toFixed(3)} % + IVA   ·   ${c.estatus}   ·   Generado ${meta.hoy}`,
+    footer: `Polipay POS Settlement · Generado ${meta.hoy}   ·   Todas las cifras en MXN · la sobre tasa se descuenta además de la tasa pactada, más IVA`,
+    sheets: [{
+      name: 'Estado de cuenta', columns: [
+        { header: 'Corte', width: 9, align: 'center' }, { header: 'Fecha liq.', width: 12, align: 'center' }, { header: 'Afiliación', width: 14, align: 'left' }, { header: 'Monto operado', width: 18, numFmt: 'mxn' },
+        { header: 'Sobre tasa', width: 11, numFmt: '0.000%' }, { header: 'Sobre tasa cobrada', width: 18, numFmt: 'mxn' }, { header: 'IVA', width: 14, numFmt: 'mxn' }, { header: 'Total descontado', width: 18, numFmt: 'mxn' },
+        { header: 'Acumulado cobrado', width: 18, numFmt: 'mxn' }, { header: 'Saldo por recuperar', width: 18, numFmt: 'mxn' }],
+      rows: movs.map(m => [`#${m.corte_id}`, m.fecha, m.afil, m.base, m.tasa, m.monto, m.iva, E.round2(m.monto + m.iva), m.acumulado, E.round2(c.monto_total - m.acumulado)]),
+      total: ['TOTAL', '', '', '', '', E.round2(movs.reduce((s, m) => s + m.monto, 0)), E.round2(movs.reduce((s, m) => s + m.iva, 0)), E.round2(movs.reduce((s, m) => s + m.monto + m.iva, 0)), c.monto_cobrado, c.saldo],
+    }],
+  });
+  await bit(req, 'reporte', `exportó estado de cuenta de sobre tasa ${c.folio}`);
+  enviarXLSX(res, `sobretasa_${c.folio}_estado_de_cuenta.xlsx`, buf);
+});
+const mxnTxt = n => '$' + Number(n || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// Edición: la tasa, el concepto y la fecha de inicio se pueden cambiar siempre (mientras no esté liquidada o cancelada); las terminales y el precio, el alcance
+// (grupo, afiliación, comercio) solo mientras el convenio no haya cobrado nada, para que el estado de cuenta nunca quede incoherente.
+app.put('/api/sobretasas/:id', auth, requiereRol('admin', 'operador'), async (req, res) => {
+  if (!dbReady(res)) return;
+  const id = parseInt(req.params.id, 10); const c = await sobretasaPorId(id); if (!c) return res.status(404).json({ error: 'no_existe' });
+  if (['Liquidada', 'Cancelada'].includes(c.estatus)) return res.status(409).json({ error: 'estatus_final', mensaje: `El convenio está ${c.estatus}: ya no se edita.` });
+  const b = req.body || {}, sinCobros = !(c.monto_cobrado > 0);
+  const tocaEstructura = ['id_grupo', 'numero_afiliacion', 'comercio', 'cantidad_terminales', 'precio_unitario'].some(k => b[k] !== undefined && String(b[k] ?? '') !== String(k === 'id_grupo' ? c.id_grupo : (c[k] ?? '')));
+  if (tocaEstructura && !sinCobros) return res.status(409).json({ error: 'ya_cobrando', mensaje: 'Este convenio ya cobró en algún corte: solo se puede cambiar la sobre tasa, el concepto y la fecha de inicio. Para otro alcance o monto, cancélalo y da de alta uno nuevo.' });
+  const n = SB.normalizar({ id_grupo: c.id_grupo, numero_afiliacion: c.numero_afiliacion, comercio: c.comercio, concepto: c.concepto, cantidad_terminales: c.cantidad_terminales, precio_unitario: c.precio_unitario, sobretasa: c.sobretasa, fecha_inicio: c.fecha_inicio, ...b });
+  if (!n.ok) return res.status(400).json({ error: 'datos_invalidos', mensaje: n.errores.join(' '), errores: n.errores });
+  const v = n.valores;
+  if (v.monto_total <= c.monto_cobrado + 0.004) return res.status(400).json({ error: 'monto_menor_cobrado', mensaje: 'El monto a recuperar no puede ser menor a lo ya cobrado.' });
+  const g = (await getGrupos()).find(x => Number(x.id_grupo) === v.id_grupo); if (!g) return res.status(400).json({ error: 'grupo_no_existe', mensaje: 'Ese grupo de cliente no existe.' });
+  if (v.numero_afiliacion && !(await getAfilGrupo()).some(a => Number(a.id_grupo) === v.id_grupo && String(a.numero_afiliacion) === v.numero_afiliacion))
+    return res.status(400).json({ error: 'afiliacion_ajena', mensaje: 'Esa afiliación no pertenece al grupo elegido.' });
+  await db.query(`update sobretasas set id_grupo=$1, grupo_cliente=$2, numero_afiliacion=$3, comercio=$4, concepto=$5, cantidad_terminales=$6, precio_unitario=$7, monto_total=$8, sobretasa=$9, fecha_inicio=$10, actualizado_at=now() where id=$11`,
+    [v.id_grupo, g.nombre_cliente, v.numero_afiliacion, v.comercio, v.concepto, v.cantidad_terminales, v.precio_unitario, v.monto_total, v.sobretasa, v.fecha_inicio, id]);
+  await bit(req, 'sobretasa_edita', `${c.folio}: sobre tasa ${(c.sobretasa * 100).toFixed(3)} % → ${(v.sobretasa * 100).toFixed(3)} %, monto ${c.monto_total} → ${v.monto_total}`, { resource_type: 'sobretasa', resource_id: id });
+  res.json(await sobretasaPorId(id));
+});
+for (const [accion, desde, hacia] of [['pausar', ['Activa'], 'Pausada'], ['reanudar', ['Pausada'], 'Activa'], ['cancelar', ['Activa', 'Pausada'], 'Cancelada']]) {
+  app.post(`/api/sobretasas/:id/${accion}`, auth, requiereRol('admin', 'operador'), async (req, res) => {
+    if (!dbReady(res)) return;
+    const id = parseInt(req.params.id, 10); const c = await sobretasaPorId(id); if (!c) return res.status(404).json({ error: 'no_existe' });
+    if (!desde.includes(c.estatus)) return res.status(409).json({ error: 'transicion_invalida', mensaje: `Un convenio ${c.estatus} no se puede ${accion}.` });
+    const motivo = String((req.body || {}).motivo || '').trim();
+    if (accion === 'cancelar' && motivo.length < 5) return res.status(400).json({ error: 'motivo_requerido', mensaje: 'Escribe el motivo de la cancelación (mínimo 5 caracteres).' });
+    await db.query('update sobretasas set estatus=$1, motivo_cancelacion=coalesce($2, motivo_cancelacion), actualizado_at=now() where id=$3', [hacia, accion === 'cancelar' ? motivo : null, id]);
+    await bit(req, `sobretasa_${accion}`, `${c.folio}${accion === 'cancelar' ? ': ' + motivo + ` (cobrado ${c.monto_cobrado} de ${c.monto_total})` : ''}`, { resource_type: 'sobretasa', resource_id: id });
+    res.json(await sobretasaPorId(id));
+  });
+}
+
 app.get('/api/financiamientos', auth, async (req, res) => {
   if (!dbReady(res)) return;
   const f = req.query || {};
@@ -4894,6 +5140,13 @@ async function armarInformeHTML(idCorte, opts) {
   // Contracargos = solo la parte de contracargos (sin retención). Retenciones = solo financiamiento/revenue share.
   const tCC  = cal.reduce((s, x) => s + (Number(x.ajustes.contracargo_solo_dom  || 0) + Number(x.ajustes.contracargo_solo_amex  || 0)), 0);
   const tFin = cal.reduce((s, x) => s + (Number(x.ajustes.financiamiento_dom    || 0) + Number(x.ajustes.financiamiento_amex    || 0)), 0);
+  // Sobre tasa por financiamiento de TPV cobrada en el corte (+ IVA) y qué convenios la pagaron (cuánto falta, cuáles se liquidaron).
+  const tSob = cal.reduce((s, x) => s + Number(x.calc.sobretasa || 0) + Number(x.calc.iva_sobretasa || 0), 0);
+  const sobConv = new Map();
+  for (const x of cal) for (const a of ((x.ajustes && x.ajustes.sobretasas) || [])) {
+    const k = a.id, cur = sobConv.get(k) || { folio: a.folio || '—', grupo: x.razon, monto: 0, iva: 0, saldo: a.saldo_despues, liquida: false };
+    cur.monto += a.monto; cur.iva += a.iva; cur.saldo = Math.min(cur.saldo, a.saldo_despues); cur.liquida = cur.liquida || a.liquida; sobConv.set(k, cur);
+  }
   const tUtil = cal.reduce((s, x) => s + Number(x.calc.utilidad || 0), 0);
   // Dispersiones que faltaron en un corte ANTERIOR y se recuperan en ESTE
   // (el correo se manda en el corte donde el pago realmente sale, no en el
@@ -5019,6 +5272,10 @@ async function armarInformeHTML(idCorte, opts) {
           <td style="padding:14px 16px;background:#fff;border-top:1px solid ${line};font:400 14px/1.4 Montserrat,Arial,sans-serif;color:${ink}">Retenciones (financiamiento / revenue share)</td>
           <td align="right" style="padding:14px 16px;background:#fff;border-top:1px solid ${line};font:700 14px/1.4 Montserrat,Arial,sans-serif;color:${ink};font-variant-numeric:tabular-nums">$ ${fmtMXN(tFin).replace('$','')}</td>
         </tr>
+        ${tSob > 0.004 ? `<tr>
+          <td style="padding:14px 16px;background:#fff;border-top:1px solid ${line};font:400 14px/1.4 Montserrat,Arial,sans-serif;color:${ink}">Sobre tasa TPV (financiamiento de terminales) + IVA</td>
+          <td align="right" style="padding:14px 16px;background:#fff;border-top:1px solid ${line};font:700 14px/1.4 Montserrat,Arial,sans-serif;color:${ink};font-variant-numeric:tabular-nums">$ ${fmtMXN(tSob).replace('$','')}</td>
+        </tr>` : ''}
         <tr>
           <td style="padding:14px 16px;background:${softBlue};border-top:1px solid ${line};font:400 14px/1.4 Montserrat,Arial,sans-serif;color:${ink}">Utilidad</td>
           <td align="right" style="padding:14px 16px;background:${softBlue};border-top:1px solid ${line};font:700 14px/1.4 Montserrat,Arial,sans-serif;color:${ink};font-variant-numeric:tabular-nums">$ ${fmtMXN(tUtil).replace('$','')}</td>
@@ -5026,6 +5283,25 @@ async function armarInformeHTML(idCorte, opts) {
       </table>
       <div style="margin-top:8px;font:400 11px/1.4 Montserrat,Arial,sans-serif;color:${muted}">Todas nuestras operaciones son en moneda nacional mexicana.</div>
     </td></tr>
+
+    ${sobConv.size ? `
+    <!-- Financiamiento de TPV · sobre tasa -->
+    <tr><td style="padding:22px 32px 0">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid ${line};border-collapse:collapse">
+        ${banda('Financiamiento de TPV · sobre tasa')}
+        <tr style="background:${softBlue}">
+          <th align="left"  style="padding:10px 16px;font:700 11px/1 Montserrat,Arial,sans-serif;color:${ink};letter-spacing:.06em;text-transform:uppercase">Convenio</th>
+          <th align="right" style="padding:10px 16px;font:700 11px/1 Montserrat,Arial,sans-serif;color:${ink};letter-spacing:.06em;text-transform:uppercase">Cobrado + IVA</th>
+          <th align="right" style="padding:10px 16px;font:700 11px/1 Montserrat,Arial,sans-serif;color:${ink};letter-spacing:.06em;text-transform:uppercase">Falta por recuperar</th>
+        </tr>
+        ${[...sobConv.values()].map((s, i) => `<tr>
+          <td style="padding:10px 16px;background:${i % 2 ? '#F7FAFF' : '#fff'};font:700 13px/1.4 Montserrat,Arial,sans-serif;color:${ink}">${escapeHtml(s.grupo)}<div style="font:400 11px/1.3 Montserrat,Arial,sans-serif;color:${muted}">${escapeHtml(s.folio)}${s.liquida ? ' · <b style="color:#157347">liquidada con este corte</b>' : ''}</div></td>
+          <td align="right" style="padding:10px 16px;background:${i % 2 ? '#F7FAFF' : '#fff'};font:700 13px/1.4 Montserrat,Arial,sans-serif;color:${ink};font-variant-numeric:tabular-nums">${fmtMXN(s.monto + s.iva)}</td>
+          <td align="right" style="padding:10px 16px;background:${i % 2 ? '#F7FAFF' : '#fff'};font:700 13px/1.4 Montserrat,Arial,sans-serif;color:${s.liquida ? '#157347' : ink};font-variant-numeric:tabular-nums">${s.liquida ? 'Liquidada' : fmtMXN(s.saldo)}</td>
+        </tr>`).join('')}
+      </table>
+      <div style="margin-top:8px;font:400 11px/1.4 Montserrat,Arial,sans-serif;color:${muted}">La sobre tasa se descontó además de la tasa pactada, más IVA, hasta recuperar el monto financiado de las terminales.</div>
+    </td></tr>` : ''}
 
     <!-- Top 5 dispersiones -->
     <tr><td style="padding:22px 32px 0">
@@ -5998,8 +6274,100 @@ async function armarAdjuntosCorte(idCorte) {
     }
   } catch (_e) { /* tabla financiamientos no lista → ignorar */ }
 
+  // Corte de la sobre tasa por financiamiento de TPV: lo que cada convenio cobró en este corte, lo acumulado y lo que falta. Solo si hubo cobros.
+  try {
+    const sb = await reporteSobretasaCorte(c);
+    if (sb) adj.push({ filename: `sobretasa_tpv_corte_${c.id_corte}_${c.fli}.xlsx`, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', content: sb });
+  } catch (_e) { /* si falla, el correo sigue sin este adjunto */ }
+
   return adj;
 }
+
+// «Corte» de la sobre tasa de un corte: una fila por convenio y afiliación con lo cobrado en ese corte, el acumulado y el saldo. null si el corte no cobró ninguna.
+async function reporteSobretasaCorte(c) {
+  const rows = (await db.query(
+    `select s.folio, s.grupo_cliente, s.comercio, s.concepto, s.monto_total, s.estatus, s.liquidada_en_corte_id, a.numero_afiliacion as afil, a.tasa, a.base_dom, a.base_amex, a.monto, a.iva,
+            (select coalesce(sum(a2.monto),0) from sobretasa_aplicaciones a2 where a2.sobretasa_id = a.sobretasa_id and a2.corte_id <= a.corte_id) as acumulado
+       from sobretasa_aplicaciones a join sobretasas s on s.id = a.sobretasa_id where a.corte_id = $1 order by s.folio, a.numero_afiliacion`, [c.id_corte])).rows;
+  if (!rows.length) return null;
+  const metaR = X.metaCorte(c);
+  const sum = k => E.round2(rows.reduce((s, r) => s + Number(r[k]), 0));
+  return X.buildPolipayXLSX({
+    title: 'Corte de sobre tasa · financiamiento de TPV',
+    meta: `Corte ${c.id_corte}   ·   ${metaR.fechaLarga}   ·   Generado ${metaR.hoy}   ·   ${new Set(rows.map(r => r.folio)).size} convenio(s)`,
+    footer: `Polipay POS Settlement · Generado ${metaR.hoy} por ${c.creado_por || '—'}   ·   Todas las cifras en MXN · la sobre tasa se descuenta además de la tasa pactada, más IVA`,
+    sheets: [{
+      name: 'Sobre tasa TPV',
+      columns: [
+        { header: 'Folio', width: 18, align: 'left' }, { header: 'Grupo cliente', width: 28, align: 'left' }, { header: 'Afiliación', width: 14, align: 'left' }, { header: 'Comercio', width: 22, align: 'left' },
+        { header: 'Monto operado', width: 18, numFmt: 'mxn' }, { header: 'Sobre tasa', width: 11, numFmt: '0.000%' }, { header: 'Sobre tasa cobrada', width: 18, numFmt: 'mxn' }, { header: 'IVA', width: 14, numFmt: 'mxn' },
+        { header: 'Total descontado', width: 18, numFmt: 'mxn' }, { header: 'Monto a recuperar', width: 18, numFmt: 'mxn' }, { header: 'Cobrado acumulado', width: 18, numFmt: 'mxn' }, { header: 'Saldo por recuperar', width: 18, numFmt: 'mxn' },
+        { header: 'Estatus', width: 22, align: 'center' }],
+      rows: rows.map(r => [r.folio, r.grupo_cliente || '', r.afil, r.comercio || 'Todos', E.round2(Number(r.base_dom) + Number(r.base_amex)), Number(r.tasa), E.round2(Number(r.monto)), E.round2(Number(r.iva)), E.round2(Number(r.monto) + Number(r.iva)),
+        Number(r.monto_total), E.round2(Number(r.acumulado)), E.round2(Math.max(Number(r.monto_total) - Number(r.acumulado), 0)), r.liquidada_en_corte_id === c.id_corte ? 'Liquidada en este corte' : (r.estatus === 'Activa' ? 'Activa' : r.estatus)]),
+      total: ['TOTAL', '', '', '', E.round2(sum('base_dom') + sum('base_amex')), '', sum('monto'), sum('iva'), E.round2(sum('monto') + sum('iva')), '', '', '', ''],
+    }],
+  });
+}
+
+/* Avisos de la sobre tasa: «va por el 80 %» y «liquidada». Salen UNA sola vez por convenio, junto con la notificación del corte (a sus mismos destinatarios), y
+   quedan marcados en el convenio (aviso_casi_at / aviso_liquidada_at). Si SES no está configurado no se marcan: salen cuando se pueda notificar. */
+async function avisosSobretasaPendientes(idCorte) {
+  const ids = (await db.query('select distinct sobretasa_id as id from sobretasa_aplicaciones where corte_id=$1', [idCorte])).rows;
+  const out = [];
+  for (const { id } of ids) {
+    const s = await sobretasaPorId(id); if (!s) continue;
+    if (s.estatus === 'Liquidada' && !s.aviso_liquidada_at) out.push({ tipo: 'liquidada', s });
+    else if (s.estatus === 'Activa' && s.avance >= 0.8 && !s.aviso_casi_at) out.push({ tipo: 'casi', s });
+  }
+  return out;
+}
+function armarAvisoSobretasaHTML(avisos, idCorte, logoSrc) {
+  const brand = '#051B3B', accent = '#3083F4', muted = '#667085', line = '#e5e7eb', ink = '#1A1A1A', verde = '#157347', ambar = '#B45309';
+  const logo = logoSrc || 'cid:polipay-logo';
+  const sola = avisos.length === 1 ? avisos[0] : null;
+  const subject = sola
+    ? (sola.tipo === 'liquidada' ? `✅ Sobre tasa TPV liquidada · ${sola.s.folio} · ${sola.s.grupo_cliente}` : `Sobre tasa TPV al ${Math.floor(sola.s.avance * 100)} % · ${sola.s.folio} · ${sola.s.grupo_cliente}`)
+    : `Sobre tasa TPV · ${avisos.length} avisos${idCorte ? ' · corte #' + idCorte : ''}`;
+  const bloque = a => {
+    const s = a.s, lq = a.tipo === 'liquidada', color = lq ? verde : ambar;
+    const campos = [['Convenio', s.folio], ['Grupo de cliente', s.grupo_cliente || '—'], ['Alcance', `${s.numero_afiliacion ? 'Afiliación ' + s.numero_afiliacion : 'Todas las afiliaciones'}${s.comercio ? ' · ' + s.comercio : ''}`],
+      ['Terminales', `${s.cantidad_terminales} × ${fmtMXN(s.precio_unitario)}`], ['Monto financiado', fmtMXN(s.monto_total)], ['Sobre tasa', `${(s.sobretasa * 100).toFixed(3)} % + IVA`],
+      ['Cobrado (sin IVA)', fmtMXN(s.monto_cobrado)], ['IVA cobrado', fmtMXN(s.iva_cobrado)], [lq ? 'Liquidada el' : 'Falta por recuperar', lq ? (s.fecha_liquidada || '—') : fmtMXN(s.saldo)]];
+    return `<tr><td style="padding:22px 40px 0"><div style="font:700 12px/1 Montserrat,Arial,sans-serif;color:${color};letter-spacing:.14em;text-transform:uppercase;margin:0 0 10px">${lq ? '✅ Sobre tasa liquidada — deja de cobrarse' : `Sobre tasa al ${Math.floor(s.avance * 100)} % — por liquidarse`}</div>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0">${campos.map(([k, v]) => `<tr><td width="170" style="color:${muted};padding:5px 0;font:400 13px/1.4 Montserrat,Arial,sans-serif">${escapeHtml(k)}</td><td style="padding:5px 0;font:700 13px/1.4 Montserrat,Arial,sans-serif;color:${ink}">${escapeHtml(String(v))}</td></tr>`).join('')}</table>
+      <div style="margin-top:8px;font:400 12px/1.5 Montserrat,Arial,sans-serif;color:${muted}">${lq ? 'Desde la siguiente liquidación se descuenta solo la tasa pactada.' : 'Al ritmo actual se liquidará en los próximos cortes; el último cobro será por el saldo restante.'}</div></td></tr>`;
+  };
+  const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(subject)}</title></head>
+<body style="margin:0;padding:0;background:#f4f6fb;font-family:Montserrat,Arial,sans-serif;color:${ink}">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f4f6fb;padding:24px 0"><tr><td align="center">
+    <table role="presentation" width="640" cellspacing="0" cellpadding="0" style="max-width:640px;background:#fff;border:1px solid ${line};border-radius:12px;overflow:hidden">
+      <tr><td style="padding:26px 32px;border-bottom:1px solid ${line}"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr>
+        <td><img src="${logo}" alt="Polipay" height="34" style="display:block;height:34px;border:0"></td>
+        <td align="right" style="font:700 11px/1 Montserrat,Arial,sans-serif;color:${brand};letter-spacing:.12em;text-transform:uppercase">Polipay POS Settlement</td></tr></table></td></tr>
+      <tr><td style="height:6px;background:${accent}"></td></tr>
+      ${avisos.map(bloque).join('')}
+      <tr><td style="padding:24px 40px 28px;font:400 12px/1.6 Montserrat,Arial,sans-serif;color:${muted}">Financiamiento de TPV: la sobre tasa se descuenta en cada liquidación además de la tasa pactada, más IVA, hasta recuperar el monto de las terminales.${idCorte ? ' Aviso generado con el corte #' + idCorte + '.' : ''}</td></tr>
+    </table></td></tr></table></body></html>`;
+  return { subject, html };
+}
+async function enviarAvisosSobretasa(idCorte, { to, cc, bcc }) {
+  const av = await avisosSobretasaPendientes(idCorte);
+  if (!av.length) return { enviado: false, motivo: 'sin_avisos' };
+  const logoBuf = require('fs').readFileSync(path.join(__dirname, 'public', 'logo.png'));
+  const { subject, html } = armarAvisoSobretasaHTML(av, idCorte, 'cid:polipay-logo');
+  const messageId = await sendSES({ to, cc, bcc, subject, html, inlineImages: [{ cid: 'polipay-logo', filename: 'polipay-logo.png', contentType: 'image/png', content: logoBuf }] });
+  for (const a of av) await db.query(`update sobretasas set ${a.tipo === 'liquidada' ? 'aviso_liquidada_at' : 'aviso_casi_at'} = now() where id=$1`, [a.s.id]);
+  return { enviado: true, avisos: av.map(a => ({ folio: a.s.folio, tipo: a.tipo })), messageId };
+}
+// Vista previa de un aviso SIN enviarlo (?tipo=liquidada|casi); útil para revisarlo antes de que salga con el corte.
+app.get('/api/sobretasas/:id/aviso/preview.html', auth, async (req, res) => {
+  if (!dbReady(res)) return;
+  const s = await sobretasaPorId(parseInt(req.params.id, 10)); if (!s) return res.status(404).send('No existe ese convenio.');
+  const tipo = req.query.tipo === 'casi' ? 'casi' : (req.query.tipo === 'liquidada' || s.estatus === 'Liquidada' ? 'liquidada' : 'casi');
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(armarAvisoSobretasaHTML([{ tipo, s }], s.liquidada_en_corte_id || null, '/public/logo.png').html);
+});
 
 // Vista previa del HTML del correo de "Notificar" SIN enviarlo — útil para
 // revisar el contenido antes de mandarlo a los destinatarios reales.
@@ -6041,7 +6409,10 @@ app.post('/api/cortes/:id/notificar', auth, requiereRol('admin', 'tesoreria', 'b
     // Se guarda el PRIMER correo de notificación del corte: si luego se rechaza, el aviso de rechazo va como respuesta en ese mismo hilo.
     await db.query('update cortes set notif_message_id=coalesce(notif_message_id,$1), notif_subject=coalesce(notif_subject,$2), notif_at=coalesce(notif_at,now()) where id_corte=$3', [String(messageId), subject, idCorte]).catch(() => { /* columnas nuevas: nunca tumban el envío */ });
     await bit(req, 'notificar', `corte #${idCorte} enviado (to:${to.length}, cc:${cc.length}, bcc:${bcc.length}, msg ${messageId})`);
-    res.json({ ok: true, enviados: dest.length, to: to.length, cc: cc.length, bcc: bcc.length, messageId });
+    // Avisos de sobre tasa TPV (80 % / liquidada) — aparte del informe, de mejor esfuerzo.
+    const avisoSobretasa = await enviarAvisosSobretasa(idCorte, { to, cc, bcc }).catch(e => ({ enviado: false, motivo: 'error_envio', error: e.message }));
+    if (avisoSobretasa.enviado) await bit(req, 'sobretasa_aviso', `corte #${idCorte}: ${avisoSobretasa.avisos.map(a => `${a.folio} (${a.tipo})`).join(', ')}`, { resource_type: 'corte', resource_id: idCorte });
+    res.json({ ok: true, enviados: dest.length, to: to.length, cc: cc.length, bcc: bcc.length, messageId, sobretasa_avisos: avisoSobretasa });
   } catch (e) {
     await bit(req, 'notificar', `error corte #${idCorte}: ${e.message}`);
     res.status(500).json({ error: 'ses_error', mensaje: e.message });
@@ -6112,6 +6483,12 @@ function armarDetalleClienteHTML(n) {
   const totDisp  = cc.reduce((s, x) => s + (x.calc.disp_total || 0), 0);
   const nTrx     = cc.reduce((s, x) => s + (x.calc.num_trx || 0), 0);
   const fmt = v => (v || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  // Financiamiento de TPV: lo que se le descontó de sobre tasa (+ IVA) en este corte y lo que falta por recuperar (suma de sus convenios).
+  const totSob = cc.reduce((s, x) => s + (x.calc.sobretasa || 0) + (x.calc.iva_sobretasa || 0), 0);
+  const saldos = new Map();
+  for (const x of cc) { const aj = x.ajustes ? (typeof x.ajustes === 'string' ? JSON.parse(x.ajustes) : x.ajustes) : {}; for (const a of (aj.sobretasas || [])) saldos.set(a.id, Math.min(saldos.has(a.id) ? saldos.get(a.id) : Infinity, a.saldo_despues)); }
+  const saldoSob = [...saldos.values()].reduce((s, v) => s + v, 0);
+  const filaSob = totSob > 0.004 ? `<tr><td style="padding:12px 16px;border-top:1px solid ${line};font:400 13px/1.4 Arial,Helvetica,sans-serif;color:${muted}">Sobre tasa TPV (financiamiento de terminales) + IVA</td><td style="padding:12px 16px;border-top:1px solid ${line};font:700 13px/1.4 Arial,Helvetica,sans-serif;color:${ink}">$ ${fmt(totSob)}${saldoSob > 0.004 ? `<div style="font:400 11px/1.4 Arial,Helvetica,sans-serif;color:${muted}">Por recuperar: $ ${fmt(saldoSob)}</div>` : '<div style="font:400 11px/1.4 Arial,Helvetica,sans-serif;color:#157347">Con este corte se liquidó el financiamiento</div>'}</td></tr>` : '';
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Detalle de liquidación</title></head>
 <body style="margin:0;padding:0;background:#f5f6f8;font-family:Arial,Helvetica,sans-serif;color:${ink}">
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f5f6f8;padding:24px 0"><tr><td align="center">
@@ -6125,6 +6502,7 @@ function armarDetalleClienteHTML(n) {
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse">
 <tr><td width="55%" style="padding:12px 16px;border-top:1px solid ${line};font:400 13px/1.4 Arial,Helvetica,sans-serif;color:${muted}">Transacciones</td><td style="padding:12px 16px;border-top:1px solid ${line};font:700 13px/1.4 Arial,Helvetica,sans-serif;color:${ink}">${nTrx.toLocaleString('es-MX')}</td></tr>
 <tr><td style="padding:12px 16px;border-top:1px solid ${line};font:400 13px/1.4 Arial,Helvetica,sans-serif;color:${muted}">Monto operado</td><td style="padding:12px 16px;border-top:1px solid ${line};font:700 13px/1.4 Arial,Helvetica,sans-serif;color:${ink}">$ ${fmt(totMonto)}</td></tr>
+${filaSob}
 <tr><td style="padding:12px 16px;border-top:1px solid ${line};font:400 13px/1.4 Arial,Helvetica,sans-serif;color:${muted}">Monto a dispersar</td><td style="padding:12px 16px;border-top:1px solid ${line};font:700 13px/1.4 Arial,Helvetica,sans-serif;color:${ink}">$ ${fmt(totDisp)}</td></tr>
 </table></td></tr>
 <tr><td style="padding:24px 36px 32px;font:400 12px/1.55 Arial,Helvetica,sans-serif;color:${muted}">Ante cualquier duda sobre el cálculo o el detalle transaccional, responda a este correo con el folio de la transacción.</td></tr>

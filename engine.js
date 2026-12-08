@@ -87,6 +87,8 @@ function calcularBase(txs,cat,params,ajustes){
   const IVA=params.IVA;
   const t=cat.tasas||{}, c=cat.costos||{}, aj=ajustes||{};
   const fin=+aj.financiamientos||0, cc_dom=+aj.contracargos_dom||0, cc_amex=+aj.contracargos_amex||0;
+  // Sobre tasa por financiamiento de TPV (lib/sobretasa.js): se cobra además de la tasa pactada, por bolsa, + IVA. Ya viene calculada y topada (saldo y bolsa).
+  const so_dom=+aj.sobretasa_dom||0, so_amex=+aj.sobretasa_amex||0, iva_so_dom=so_dom*IVA, iva_so_amex=so_amex*IVA;
   let num_trx=txs.length, m_tdd=0,m_tdc=0,m_amex=0,m_int=0, n_tdd=0,n_tdc=0,n_amex=0,n_int=0;
   for(const x of txs){ const k=prodKey(x.producto); const mo=+x.monto||0;
     if(k==='tdd'){m_tdd+=mo;n_tdd++;} else if(k==='tdc'){m_tdc+=mo;n_tdc++;} else if(k==='amex'){m_amex+=mo;n_amex++;} else if(k==='int'){m_int+=mo;n_int++;} }
@@ -112,9 +114,9 @@ function calcularBase(txs,cat,params,ajustes){
   const banca=comp_total*pct_banca, iva_banca=banca*IVA;
   const base_dom=comp_tdd+comp_tdc+comp_int;
   const banca_dom=base_dom*pct_banca, iva_banca_dom=banca_dom*IVA;
-  const disp_dom=base_dom-banca_dom-iva_banca_dom-fin-cc_dom;
+  const disp_dom=base_dom-banca_dom-iva_banca_dom-so_dom-iva_so_dom-fin-cc_dom;
   const banca_amex=comp_amex*pct_banca, iva_banca_amex=banca_amex*IVA;
-  const disp_amex=comp_amex-banca_amex-iva_banca_amex-cc_amex;
+  const disp_amex=comp_amex-banca_amex-iva_banca_amex-so_amex-iva_so_amex-cc_amex;
   const disp_total=disp_dom+disp_amex;
   const comprobacion=disp_dom+disp_amex;
   const diferencia=comprobacion-disp_total;
@@ -126,6 +128,7 @@ function calcularBase(txs,cat,params,ajustes){
     comp_tdd,comp_tdc,comp_amex,comp_int,comp_total,
     pct_banca,banca,iva_banca,
     financiamientos:fin,contracargos_dom:cc_dom,contracargos_amex:cc_amex,
+    sobretasa_dom:so_dom,sobretasa_amex:so_amex,sobretasa:so_dom+so_amex,iva_sobretasa:iva_so_dom+iva_so_amex,
     base_dom,disp_dom,disp_amex,disp_total,comprobacion,diferencia,utilidad};
 }
 
@@ -135,8 +138,8 @@ function calcularBase(txs,cat,params,ajustes){
    resultado del grupo es la SUMA (comisión, IVA, compensación, banca, utilidad); los cargos (financiamientos y contracargos) se aplican una sola vez al total.
    Sin comercios con tasas propias el resultado es idéntico al de siempre. */
 const normComercio=s=>String(s==null?'':s).trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/\s+/g,' ');
-const SIN_CARGOS={financiamientos:0,contracargos_dom:0,contracargos_amex:0};
-const NO_SUMAR=new Set(['pct_banca','financiamientos','contracargos_dom','contracargos_amex','disp_dom','disp_amex','disp_total','comprobacion','diferencia']);
+const SIN_CARGOS={financiamientos:0,contracargos_dom:0,contracargos_amex:0,sobretasa_dom:0,sobretasa_amex:0};
+const NO_SUMAR=new Set(['pct_banca','financiamientos','contracargos_dom','contracargos_amex','sobretasa_dom','sobretasa_amex','sobretasa','iva_sobretasa','disp_dom','disp_amex','disp_total','comprobacion','diferencia']);
 function calcularCompensacion(txs,cat,params,ajustes){
   const lista=((cat&&cat.comercios)||[]).filter(c=>c&&c.comercio&&c.tasas&&Object.keys(c.tasas).length);
   if(!lista.length) return calcularBase(txs,cat,params,ajustes);
@@ -148,10 +151,12 @@ function calcularCompensacion(txs,cat,params,ajustes){
   for(const [c,arr] of segs) partes.push(calcularBase(arr,{...cat,tasas:{...(cat.tasas||{}),...c.tasas}},params,SIN_CARGOS));
   const r={}; for(const k of Object.keys(partes[0])) if(!NO_SUMAR.has(k)) r[k]=partes.reduce((a,p)=>a+(+p[k]||0),0);
   const aj=ajustes||{}, fin=+aj.financiamientos||0, cc_dom=+aj.contracargos_dom||0, cc_amex=+aj.contracargos_amex||0;
-  const dispDom=partes.reduce((a,p)=>a+p.disp_dom,0)-fin-cc_dom, dispAmex=partes.reduce((a,p)=>a+p.disp_amex,0)-cc_amex;
+  const so_dom=+aj.sobretasa_dom||0, so_amex=+aj.sobretasa_amex||0, IVA=params.IVA;
+  const dispDom=partes.reduce((a,p)=>a+p.disp_dom,0)-fin-cc_dom-so_dom*(1+IVA), dispAmex=partes.reduce((a,p)=>a+p.disp_amex,0)-cc_amex-so_amex*(1+IVA);
   const propiaBanca=lista.some(c=>c.tasas.pct_banca!=null);
   r.pct_banca=propiaBanca&&r.comp_total? r.banca/r.comp_total : ((cat.tasas&&cat.tasas.pct_banca)||0);
   r.financiamientos=fin; r.contracargos_dom=cc_dom; r.contracargos_amex=cc_amex;
+  r.sobretasa_dom=so_dom; r.sobretasa_amex=so_amex; r.sobretasa=so_dom+so_amex; r.iva_sobretasa=(so_dom+so_amex)*IVA;
   r.disp_dom=dispDom; r.disp_amex=dispAmex; r.disp_total=dispDom+dispAmex; r.comprobacion=dispDom+dispAmex; r.diferencia=r.comprobacion-r.disp_total;
   return r;
 }

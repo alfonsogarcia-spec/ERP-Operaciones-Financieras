@@ -1426,6 +1426,7 @@ const NAV_CONCILIACION=[
   {id:'ingesta',t:'Ingesta de transacciones',ic:'ic_04'},
   {id:'contracargos',t:'Contracargos',ic:'ic_05'},
   {id:'retenciones',t:'Retenciones',ic:'ic_15'},
+  {id:'sobretasa',t:'Sobre tasa TPV',ic:'ic_04'},
   {id:'cortes',t:'Cortes y liquidación',ic:'ic_06'},
   {sec:'Contabilidad'},
   {id:'contable',t:'Registro contable',ic:'ic_15'},
@@ -1565,7 +1566,7 @@ function renderNav(){
     (curBody || nav).append(link);
   }
 }
-const TITLES={cards_bandeja:['Por asignar','Fondeos esperando que tesorería confirme la asignación del saldo (el CEP es opcional)'],cards_solicitudes:['Mis solicitudes','Solicita fondeos a tus empresas; el CEP del depósito es opcional'],cards_panel:['Polipay Cards Settlement · Panel','Fondeos recibidos, comisión e IVA y pendientes de control'],cards_fondeos:['Fondeos','Solicitudes de fondeo y depósitos recibidos de empresas, unidades de negocio y tarjetas, con su CEP'],cards_estructura:['Empresas, unidades de negocio y tarjetas','Las empresas llevan los datos; sus unidades de negocio y tarjetas (identificadas por el correo del usuario) los heredan'],cards_bancos:['Bancos','Catálogo de bancos de Cards: identifica el banco de cada CLABE y se compara con el CEP'],cards_contabilidad:['Cortes semanales','Semanas del mes (1-10, 11-17, 18-24, 25-fin) por fecha de depósito: comisión más IVA a facturar, con envío a contabilidad'],cards_registro:['Registro contable','Comisiones cobradas más IVA por rango de fecha de depósito, con filtros y la razón social y el RFC a facturar'],cards_destinatarios:['Destinatarios','A quién se envía cada correo de Cards: nueva solicitud, por asignar, asignado, rechazado y cancelada'],dashboard:['Panel','Resumen del ciclo operativo'],ingesta:['Ingesta de transacciones','Carga del gateway (Excel .xlsx) — el servidor parsea y calcula la fecha de liquidación'],inventario:['Inventario de terminales','Terminales POS activas por grupo de cliente y afiliación, derivado de las transacciones ya ingestadas'],contracargos:['Contracargos','Reporte diario de contracargos a retener'],retenciones:['Retenciones','Retenciones por financiamiento y revenue share aplicadas al monto a dispersar'],cortes:['Cortes y liquidación','Compensación → cuadre → layout SPEI → reporte'],contable:['Registro contable','Ingresos por comisión (tasa pactada + IVA) por producto, por rango de fecha de liquidación'],
+const TITLES={cards_bandeja:['Por asignar','Fondeos esperando que tesorería confirme la asignación del saldo (el CEP es opcional)'],cards_solicitudes:['Mis solicitudes','Solicita fondeos a tus empresas; el CEP del depósito es opcional'],cards_panel:['Polipay Cards Settlement · Panel','Fondeos recibidos, comisión e IVA y pendientes de control'],cards_fondeos:['Fondeos','Solicitudes de fondeo y depósitos recibidos de empresas, unidades de negocio y tarjetas, con su CEP'],cards_estructura:['Empresas, unidades de negocio y tarjetas','Las empresas llevan los datos; sus unidades de negocio y tarjetas (identificadas por el correo del usuario) los heredan'],cards_bancos:['Bancos','Catálogo de bancos de Cards: identifica el banco de cada CLABE y se compara con el CEP'],cards_contabilidad:['Cortes semanales','Semanas del mes (1-10, 11-17, 18-24, 25-fin) por fecha de depósito: comisión más IVA a facturar, con envío a contabilidad'],cards_registro:['Registro contable','Comisiones cobradas más IVA por rango de fecha de depósito, con filtros y la razón social y el RFC a facturar'],cards_destinatarios:['Destinatarios','A quién se envía cada correo de Cards: nueva solicitud, por asignar, asignado, rechazado y cancelada'],dashboard:['Panel','Resumen del ciclo operativo'],ingesta:['Ingesta de transacciones','Carga del gateway (Excel .xlsx) — el servidor parsea y calcula la fecha de liquidación'],inventario:['Inventario de terminales','Terminales POS activas por grupo de cliente y afiliación, derivado de las transacciones ya ingestadas'],contracargos:['Contracargos','Reporte diario de contracargos a retener'],retenciones:['Retenciones','Retenciones por financiamiento y revenue share aplicadas al monto a dispersar'],sobretasa:['Sobre tasa TPV','Financiamiento de terminales: una sobre tasa sumada a la tasa pactada en cada liquidación, más IVA, hasta recuperar el monto'],cortes:['Cortes y liquidación','Compensación → cuadre → layout SPEI → reporte'],contable:['Registro contable','Ingresos por comisión (tasa pactada + IVA) por producto, por rango de fecha de liquidación'],
 cumplimiento:['PLD y antifraude','KPIs de cumplimiento por grupo de cliente y afiliación — monto procesado, operaciones inusuales, tasa de contracargos, duplicadas y devoluciones sospechosas'],grupos:['Grupos y afiliaciones','Tasas pactadas, costos del adquirente y %banca'],cuentas:['Cuentas de liquidación','CLABE, banco y beneficiario por afiliación'],bancos:['Bancos SPEI','Catálogo nombre → código SPEI'],feriados:['Días feriados','Días inhábiles para el cálculo T+n'],parametros:['Parámetros','IVA, tasas vigentes y desfase/corte por producto'],umbrales:['Parametrización de umbrales','Umbrales de PLD y antifraude que controlan las alertas automáticas y los indicadores de riesgo'],destinatarios:['Destinatarios','Correos que reciben el aviso automático de corte'],adm_usuarios:['Usuarios y accesos','Quién entra a cada sistema (POS Settlement, Tareas Ops y Cards) y con qué rol'],bitacora:['Bitácora','Trazabilidad de acciones'],
 disp_dashboard:['Panel de disputas','KPIs de contracargos, devoluciones y duplicados'],
 disp_chargebacks:['Disputas','Ciclo completo de disputa: 1er contracargo → representación → arbitraje'],
@@ -1616,7 +1617,7 @@ async function render(){renderNav();if(WORKSPACE==='cards')cardsContadores();
   }
   const[t,s]=TITLES[VIEW]||(window.CARTERA_TITULOS||{})[VIEW]||(window.SC_TITULOS||{})[VIEW]||(window.INV_TITULOS||{})[VIEW]||['',''];$('#viewTitle').textContent=t;$('#viewSub').textContent=s;$('#pageAction').innerHTML='';
   const v=$('#view');v.innerHTML='<div class="empty">Cargando…</div>';
-  try{await ({...(window.CARTERA_VISTAS||{}),...(window.SC_VISTAS||{}),...(window.INV_VISTAS||{}),dashboard:vDashboard,ingesta:vIngesta,inventario:vInventario,contracargos:vContracargos,retenciones:vRetenciones,cortes:vCortes,contable:vContabilidadCortes,cumplimiento:vCumplimiento,grupos:vGrupos,cuentas:vCuentas,bancos:vBancos,feriados:vFeriados,parametros:vParametros,umbrales:vUmbrales,destinatarios:vDestinatarios,bitacora:vBitacora,
+  try{await ({...(window.CARTERA_VISTAS||{}),...(window.SC_VISTAS||{}),...(window.INV_VISTAS||{}),dashboard:vDashboard,ingesta:vIngesta,inventario:vInventario,contracargos:vContracargos,retenciones:vRetenciones,sobretasa:vSobretasa,cortes:vCortes,contable:vContabilidadCortes,cumplimiento:vCumplimiento,grupos:vGrupos,cuentas:vCuentas,bancos:vBancos,feriados:vFeriados,parametros:vParametros,umbrales:vUmbrales,destinatarios:vDestinatarios,bitacora:vBitacora,
     disp_dashboard:vDashboard,disp_chargebacks:vDispCB,disp_refunds:vDispRefunds,disp_duplicates:vDispDup,disp_merchants:vDispMerchants,disp_reasoncodes:vDispRC,disp_providers:vDispProviders,disp_reports:vDispReports,
     dest_liquidacion:vDestinatariosCorte,dest_liquidacion_cli:vDestinatariosCliente,dest_contabilidad:vDestinatariosContabilidad,dest_disputas:vDestDisputas,dest_alertas:vDestinatariosAlertas,
     cards_panel:vCardsPanel,cards_fondeos:vCardsFondeos,cards_bandeja:vCardsBandeja,cards_solicitudes:vCardsSolicitudes,cards_estructura:vCardsEstructura,cards_bancos:vCardsBancos,cards_destinatarios:vCardsDestinatarios,cards_contabilidad:vCardsContabilidad,cards_registro:vCardsRegistro,adm_usuarios:vAdmUsuarios,
@@ -2373,6 +2374,10 @@ async function openNuevoCorte(){
       if(res.ledger_aplicaciones){
         setTimeout(()=>toast(`✓ Ledger: ${res.ledger_aplicaciones} cargo(s) aplicados por ${mxn(res.ledger_monto_aplicado)}.`, 'ok'), 300);
       }
+      if(res.sobretasa&&res.sobretasa.aplicadas){
+        const lq=res.sobretasa.liquidadas||[];
+        setTimeout(()=>toast(`✓ Sobre tasa TPV: ${res.sobretasa.aplicadas} cobro(s) por ${mxn(res.sobretasa.monto)} + IVA ${mxn(res.sobretasa.iva)}${lq.length?' · se liquidó '+lq.map(x=>x.folio).join(', ')+' (deja de cobrarse)':''}.`, 'ok'), 500);
+      }
       const sinGrupo=(res.contracargos_no_aplicados||[]).filter(x=>x.motivo==='grupo_no_identificado');
       if(sinGrupo.length){
         const sg=sinGrupo.reduce((s,x)=>s+Number(x.monto||0),0);
@@ -2421,7 +2426,9 @@ async function abrirCorte(id){
   const steps=el('div',{class:'steps'});
   [['Compensación',true],['Cuadre',c.cuadra],['Layout SPEI',c.cuadra&&!c.bloqueos],['Dispersado',c.estado==='Dispersado'||c.estado==='Cerrado']].forEach((s,i)=>steps.append(el('div',{class:'step '+(s[1]?'done':(i===1?'cur':''))},el('span',{class:'n'},s[1]?'✓':(i+1)),s[0])));
   if(c.estado!=='Rechazado')v.append(steps);
-  v.append(cards([['Grupos',cal.length],['A compensar',mxn(c.total_comp)],['A dispersar',mxn(c.total_disp)],['Cuadre',c.cuadra?'✓ 0.00':'✗',c.cuadra?'diferencia = 0':'revisar']]));
+  // Sobre tasa por financiamiento de TPV cobrada en este corte (+ IVA), si algún grupo tiene convenio.
+  const sobCorte=cal.reduce((s,x)=>{const k=typeof x.calc==='string'?JSON.parse(x.calc):x.calc;return s+Number(k.sobretasa||0)+Number(k.iva_sobretasa||0);},0);
+  v.append(cards([['Grupos',cal.length],['A compensar',mxn(c.total_comp)],['A dispersar',mxn(c.total_disp)],...(sobCorte>0.004?[['Sobre tasa TPV + IVA',mxn(sobCorte),'financiamiento de terminales']]:[]),['Cuadre',c.cuadra?'✓ 0.00':'✗',c.cuadra?'diferencia = 0':'revisar']]));
   const pa=el('div',{class:'panel'});pa.append(el('h3',{},'Estado del corte: ',el('span',{html:badgeEstado(c.estado)})));
   if(c.estado!=='Rechazado'&&c.bloqueos)pa.append(el('div',{class:'banner err'},`⛔ ${c.bloqueos} grupo(s) con importe sin CLABE/banco. Corrige en Cuentas antes del layout.`));
   if(c.estado==='Rechazado'){
@@ -2434,6 +2441,7 @@ async function abrirCorte(id){
   acc.append(el('button',{class:'btn secondary sm',onclick:()=>descargar('/api/cortes/'+id+'/layout.xlsx','layout_corte_'+id+'.xlsx').catch(e=>toast(e.status===409?'Layout bloqueado: hay órdenes sin CLABE/banco':errMsg(e),'err'))},'⬇ Layout SPEI'));
   acc.append(el('button',{class:'btn secondary sm',onclick:()=>descargar('/api/cortes/'+id+'/reporte.xlsx','reporte_corte_'+id+'.xlsx')},'⬇ Reporte por cliente'));
   acc.append(el('button',{class:'btn secondary sm',onclick:()=>descargar('/api/cortes/'+id+'/detalle-transaccional.xlsx','detalle_transaccional_corte_'+id+'.xlsx')},'⬇ Detalle transaccional'));
+  if(sobCorte>0.004)acc.append(el('button',{class:'btn secondary sm',onclick:()=>descargar('/api/cortes/'+id+'/sobretasa.xlsx','sobretasa_tpv_corte_'+id+'.xlsx').catch(e=>toast(errMsg(e),'err'))},'⬇ Corte de sobre tasa TPV'));
   if(falt.propios && falt.propios.length){
     acc.append(el('button',{class:'btn secondary sm',style:'color:var(--t-m)',onclick:()=>descargar('/api/cortes/'+id+'/layout-no-dispersado.xlsx','layout_NO_DISPERSADO_corte_'+id+'.xlsx')},'⬇ Registro no dispersado'));
     acc.append(el('button',{class:'btn secondary sm',style:'color:var(--t-m)',onclick:()=>descargar('/api/cortes/'+id+'/reporte-no-dispersado.xlsx','reporte_FALTANTE_corte_'+id+'.xlsx')},'⬇ Reporte cliente faltante'));
@@ -2588,6 +2596,11 @@ function detalleCalculo(cc,corte){const r=cc.calc;const body=el('div',{});
   g.append(col('Comisiones (ingreso)+IVA',[['Com. TDD',mxn(r.com_tdd+r.iva_com_tdd)],['Com. TDC',mxn(r.com_tdc+r.iva_com_tdc)],['Com. AMEX',mxn(r.com_amex+r.iva_com_amex)],['Com. INT',mxn(r.com_int+r.iva_com_int)],['Com. x trx',mxn(r.com_trx+r.iva_com_trx)]]));
   g.append(col('Importe a compensar',[['Comp. TDD',mxn(r.comp_tdd)],['Comp. TDC',mxn(r.comp_tdc)],['Comp. AMEX',mxn(r.comp_amex)],['Comp. INT',mxn(r.comp_int)],['Total',mxn(r.comp_total),true]]));
   g.append(col('Banca (Telematic)',[['% banca',pct(r.pct_banca)],['Banca',mxn(r.banca)],['IVA banca',mxn(r.iva_banca)]]));
+  // Financiamiento de TPV: sobre tasa cobrada en este corte (además de la tasa pactada), por convenio, y lo que falta por recuperar.
+  const ajSob=(typeof cc.ajustes==='string'?JSON.parse(cc.ajustes||'{}'):cc.ajustes)||{};
+  if(Number(r.sobretasa)>0.004){
+    g.append(col('Sobre tasa TPV (financiamiento)',[...(ajSob.sobretasas||[]).map(a=>[`${a.folio||'Convenio'} · ${pct(a.tasa)}${a.comercio?' · '+a.comercio:''}`,mxn(a.monto)]),['Sobre tasa',mxn(r.sobretasa)],['IVA',mxn(r.iva_sobretasa)],['Total descontado',mxn(Number(r.sobretasa)+Number(r.iva_sobretasa)),true],...(ajSob.sobretasas||[]).map(a=>[`Saldo por recuperar ${a.folio||''}`,a.liquida?'Liquidado con este corte':mxn(a.saldo_despues)])]));
+  }
   g.append(col('Dispersión (RN-09)',[['Bloque dom.+INT',mxn(r.disp_dom)],['Bloque AMEX',mxn(r.disp_amex)],['Total a dispersar',mxn(r.disp_total),true]]));
   body.append(g);
   // Reparto de la dispersión entre los comercios con CLABE propia (el cálculo es del grupo; esto es solo a quién se le paga).
@@ -5136,6 +5149,123 @@ async function vRetenciones(v){
     p.append(tableWrap(['Folio','Fecha aplica','Grupo · Afil','Tipo','Bloque','Concepto',{t:'Monto'},'Estado',''],rowsT));
   }
   v.append(p);
+}
+
+/* ============================================================================
+   SOBRE TASA POR FINANCIAMIENTO DE TPV
+   Convenios: terminales vendidas a un grupo (o a un comercio) que se recuperan con una sobre tasa sumada a la tasa pactada en CADA corte, + IVA, hasta cubrir
+   cantidad × precio unitario. El cobro lo hace el corte; aquí se configuran los convenios y se ve su avance.
+   ========================================================================= */
+const ST_ESTADO={Activa:['ok','Activa'],Pausada:['warn','Pausada'],Liquidada:['info','Liquidada'],Cancelada:['neutral','Cancelada']};
+const stBadge=e=>`<span class="badge ${(ST_ESTADO[e]||['neutral'])[0]}">${esc((ST_ESTADO[e]||[0,e])[1])}</span>`;
+const stPct=n=>(Number(n)*100).toLocaleString('es-MX',{maximumFractionDigits:3})+' %';
+function stBarra(av,estatus){const p=Math.round(Math.min(Math.max(Number(av)||0,0),1)*100);return `<div style="min-width:110px"><div style="height:8px;border-radius:4px;background:var(--line);overflow:hidden"><div style="width:${p}%;height:100%;background:${estatus==='Liquidada'?'var(--ok-ink,#157347)':'var(--brand,#157BF6)'}"></div></div><small class="muted">${p} %</small></div>`;}
+async function vSobretasa(v){
+  const puede=can('ingesta');
+  $('#pageAction').append(el('button',{class:'btn ghost sm',onclick:()=>descargar('/api/sobretasas/reporte.xlsx','sobretasa_tpv_convenios.xlsx').catch(e=>toast(errMsg(e),'err'))},'⬇ Reporte de convenios'));
+  if(puede)$('#pageAction').append(el('span',{},' '),el('button',{class:'btn',onclick:()=>openConvenioSobretasa()},'+ Nuevo convenio'));
+  const d=await api('GET','/api/sobretasas').catch(()=>({convenios:[],resumen:{activas:0,por_recuperar:0,cobrado:0,iva_cobrado:0,liquidadas:0,pausadas:0}}));
+  const rs=d.resumen;
+  v.innerHTML='';
+  v.append(cards([['Convenios activos',rs.activas,rs.pausadas?rs.pausadas+' pausado(s)':'cobrando en cada corte'],['Por recuperar',mxn(rs.por_recuperar),'saldo de los activos'],['Cobrado (sin IVA)',mxn(rs.cobrado),rs.liquidadas+' liquidado(s)'],['IVA cobrado',mxn(rs.iva_cobrado),'no abona al financiamiento']]));
+  v.append(el('div',{class:'banner',html:'<b>Cómo funciona:</b> das de alta el convenio (grupo o comercio, terminales vendidas, precio unitario y sobre tasa). En <b>cada corte</b> se le descuenta la <b>tasa pactada más la sobre tasa, todo + IVA</b>, hasta recuperar terminales × precio unitario; el último cobro es por lo que falte y después deja de cobrarse solo. Aparece en el desglose, el reporte por cliente, el detalle transaccional y el correo del corte, y avisa por correo al llegar al 80 % y al liquidarse.'}));
+  const estSel=el('select');[['','Todos los estados'],['Activa','Activa'],['Pausada','Pausada'],['Liquidada','Liquidada'],['Cancelada','Cancelada']].forEach(([val,l])=>estSel.append(el('option',{value:val},l)));
+  estSel.value=vSobretasa._est||'';estSel.addEventListener('change',()=>{vSobretasa._est=estSel.value;render();});
+  v.append(el('div',{class:'filters'},estSel));
+  const filas=d.convenios.filter(c=>!estSel.value||c.estatus===estSel.value);
+  const p=el('div',{class:'panel'});p.append(el('h3',{},'Convenios ('+filas.length+')'));
+  p.append(tableWrap(['Convenio','Grupo · alcance',{t:'Terminales'},{t:'A recuperar'},{t:'Sobre tasa'},{t:'Cobrado'},{t:'Saldo'},'Avance','Estado',''],filas.map(c=>{
+    const acc=el('div',{style:'display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap'});
+    acc.append(el('button',{class:'btn ghost sm',onclick:e=>{e.stopPropagation();verConvenioSobretasa(c.id);}},'Ver'));
+    if(puede&&(c.estatus==='Activa'||c.estatus==='Pausada')){
+      acc.append(el('button',{class:'btn ghost sm',onclick:e=>{e.stopPropagation();openConvenioSobretasa(c);}},'Editar'));
+      acc.append(el('button',{class:'btn ghost sm',onclick:async e=>{e.stopPropagation();const a=c.estatus==='Activa'?'pausar':'reanudar';try{await api('POST','/api/sobretasas/'+c.id+'/'+a);toast(a==='pausar'?'Convenio pausado: ya no cobra en los cortes':'Convenio reanudado','ok');render();}catch(er){toast(errMsg(er),'err');}}},c.estatus==='Activa'?'Pausar':'Reanudar'));
+      acc.append(el('button',{class:'btn danger sm',onclick:e=>{e.stopPropagation();cancelarConvenioSobretasa(c);}},'Cancelar'));
+    }
+    const proy=c.proyeccion&&c.proyeccion.cortes_estimados?`<small class="muted">≈ ${c.proyeccion.cortes_estimados} corte(s) al ritmo actual</small>`:'';
+    return [
+      `<div class="tt"><code style="font-size:11px;white-space:nowrap">${esc(c.folio||'—')}</code><small>${esc(c.concepto||'')}</small></div>`,
+      `<div class="tt">${esc(c.grupo_cliente||'—')}<small>${c.numero_afiliacion?'Afil '+esc(c.numero_afiliacion):'Todas las afiliaciones'}${c.comercio?' · '+esc(c.comercio):''}</small></div>`,
+      {num:`${c.cantidad_terminales} × ${mxn(c.precio_unitario)}`},
+      {num:`<b>${mxn(c.monto_total)}</b>`},
+      {num:stPct(c.sobretasa)+'<br><small class="muted">+ IVA</small>'},
+      {num:mxn(c.monto_cobrado)},
+      {num:`<b>${mxn(c.saldo)}</b>`},
+      stBarra(c.avance,c.estatus)+proy,
+      stBadge(c.estatus)+(c.fecha_liquidada?`<br><small class="muted">${esc(c.fecha_liquidada)}</small>`:''),
+      acc];
+  }),{empty:'Aún no hay convenios. Da de alta el primero con «+ Nuevo convenio».'}));
+  v.append(p);
+}
+async function verConvenioSobretasa(id){
+  const c=await api('GET','/api/sobretasas/'+id).catch(e=>{toast(errMsg(e),'err');return null;});if(!c)return;
+  const body=el('div',{});
+  body.append(el('div',{class:'banner',html:`<b>${esc(c.folio)}</b> · ${esc(c.grupo_cliente||'')} · ${c.numero_afiliacion?'Afil '+esc(c.numero_afiliacion):'todas las afiliaciones'}${c.comercio?' · '+esc(c.comercio):''} · ${stBadge(c.estatus)}<br>${c.cantidad_terminales} terminal(es) × ${mxn(c.precio_unitario)} = <b>${mxn(c.monto_total)}</b> · sobre tasa <b>${stPct(c.sobretasa)}</b> + IVA${c.fecha_inicio?' · desde '+esc(c.fecha_inicio):''}`}));
+  body.append(cards([['Cobrado',mxn(c.monto_cobrado),'sin IVA'],['IVA cobrado',mxn(c.iva_cobrado)],['Saldo por recuperar',mxn(c.saldo)],['Avance',Math.round(c.avance*100)+' %',c.proyeccion&&c.proyeccion.cortes_estimados?'≈ '+c.proyeccion.cortes_estimados+' corte(s) más':'']]));
+  if(c.proyeccion)body.append(el('div',{class:'muted',style:'margin:0 0 10px'},`Referencia: con el volumen de los últimos 45 días (${mxn(c.proyeccion.volumen_diario)} por día de liquidación) se cobrarían ≈ ${mxn(c.proyeccion.cortes_estimados?c.proyeccion.cobro_diario:0)} por corte. No es un compromiso: depende de lo que opere el cliente.`));
+  if(c.motivo_cancelacion)body.append(el('div',{class:'banner warn'},'Cancelado: '+c.motivo_cancelacion));
+  body.append(tableWrap(['Corte','Fecha liq.','Afiliación',{t:'Monto operado'},{t:'Sobre tasa'},{t:'IVA'},{t:'Acumulado'}],(c.movimientos||[]).map(m=>[`<a href="#" data-c="${m.corte_id}">#${m.corte_id}</a> <small class="muted">${esc(m.estado)}</small>`,esc(m.fecha),esc(m.afil),{num:mxn(m.base)},{num:mxn(m.monto)},{num:mxn(m.iva)},{num:mxn(m.acumulado)}]),{empty:'Todavía no ha cobrado en ningún corte.'}));
+  body.querySelectorAll('a[data-c]').forEach(a=>a.addEventListener('click',e=>{e.preventDefault();closeModal();abrirCorte(Number(a.dataset.c));}));
+  const foot=el('div',{});foot.append(el('button',{class:'btn ghost',onclick:closeModal},'Cerrar'),el('button',{class:'btn secondary',onclick:()=>descargar('/api/sobretasas/'+id+'/estado-cuenta.xlsx','sobretasa_'+c.folio+'_estado_de_cuenta.xlsx').catch(e=>toast(errMsg(e),'err'))},'⬇ Estado de cuenta'));
+  modal('Convenio de sobre tasa',body,foot,true);
+}
+async function cancelarConvenioSobretasa(c){
+  const motivo=el('input',{type:'text',maxlength:'200',placeholder:'Motivo (mínimo 5 caracteres)'});
+  const body=el('div',{},el('div',{class:'banner warn',html:`Se deja de cobrar el convenio <b>${esc(c.folio)}</b>. Lo ya cobrado (${mxn(c.monto_cobrado)}) no se devuelve; el saldo de ${mxn(c.saldo)} queda sin recuperar por este medio.`}),el('label',{class:'field'},'Motivo de la cancelación',motivo));
+  const foot=el('div',{});foot.append(el('button',{class:'btn ghost',onclick:closeModal},'Volver'),el('button',{class:'btn danger',onclick:async()=>{
+    if(motivo.value.trim().length<5){toast('Escribe el motivo (mínimo 5 caracteres)','err');motivo.focus();return;}
+    try{await api('POST','/api/sobretasas/'+c.id+'/cancelar',{motivo:motivo.value.trim()});closeModal();toast('Convenio cancelado','ok');render();}catch(e){toast(errMsg(e),'err');}
+  }},'Cancelar convenio'));
+  modal('Cancelar convenio',body,foot);
+}
+// Alta (sin `c`) o edición (con `c`). Con cobros hechos solo se editan la sobre tasa, el concepto y la fecha de inicio.
+async function openConvenioSobretasa(c){
+  const edita=!!c, bloqueado=edita&&Number(c.monto_cobrado)>0;
+  const grupos=await api('GET','/api/catalogo/grupos').catch(()=>[]);
+  const gSel=el('select',{id:'stGrupo'},el('option',{value:''},'— Elige el grupo de cliente —'));
+  grupos.slice().sort((a,b)=>String(a.nombre_cliente).localeCompare(String(b.nombre_cliente))).forEach(g=>gSel.append(el('option',{value:g.id_grupo},g.nombre_cliente)));
+  const aSel=el('select',{id:'stAfil'},el('option',{value:''},'Todas las afiliaciones del grupo'));
+  const comInp=el('input',{id:'stComercio',type:'text',list:'stComercios',placeholder:'Todos los comercios (o escribe uno)',autocomplete:'off'}), dl=el('datalist',{id:'stComercios'});
+  const cant=el('input',{id:'stCant',type:'number',min:'1',step:'1',placeholder:'1'}), precio=el('input',{id:'stPrecio',type:'number',min:'0.01',step:'0.01',placeholder:'6000.00'});
+  const tasa=el('input',{id:'stTasa',type:'number',min:'0.001',max:'99',step:'0.001',placeholder:'0.500'});
+  const concepto=el('input',{id:'stConcepto',type:'text',maxlength:'200',placeholder:'Financiamiento de terminales TPV'}), inicio=el('input',{id:'stInicio',type:'date'});
+  const resumen=el('div',{class:'banner'});
+  const pinta=()=>{const n=Number(cant.value)||0,pr=Number(precio.value)||0,t=(Number(tasa.value)||0)/100,tot=Math.round(n*pr*100)/100;
+    resumen.innerHTML=tot>0&&t>0?`Se recuperan <b>${mxn(tot)}</b> (${n} × ${mxn(pr)}). Cada corte se descuenta además de la tasa pactada <b>${stPct(t)}</b> del monto operado <b>+ IVA</b>; por ejemplo, con $100,000 operados serían ${mxn(100000*t)} + ${mxn(100000*t*0.16)} de IVA. Se liquida al cubrir ${mxn(tot)} de sobre tasa (el IVA no abona).`:'Captura las terminales, el precio unitario y la sobre tasa para ver cuánto se recupera.';};
+  [cant,precio,tasa].forEach(i=>i.addEventListener('input',pinta));
+  const cargaAlcance=async(sel)=>{
+    aSel.innerHTML='';aSel.append(el('option',{value:''},'Todas las afiliaciones del grupo'));dl.innerHTML='';
+    if(!gSel.value)return;
+    const o=await api('GET','/api/sobretasas/opciones?id_grupo='+gSel.value).catch(()=>({afiliaciones:[],comercios:[]}));
+    o.afiliaciones.forEach(a=>aSel.append(el('option',{value:a.numero_afiliacion},a.numero_afiliacion+(a.razon_social?' · '+a.razon_social:''))));
+    o.comercios.forEach(x=>dl.append(el('option',{value:x})));
+    if(sel){aSel.value=sel.afil||'';comInp.value=sel.comercio||'';}
+  };
+  gSel.addEventListener('change',()=>cargaAlcance());
+  if(edita){gSel.value=c.id_grupo;cant.value=c.cantidad_terminales;precio.value=c.precio_unitario;tasa.value=Math.round(c.sobretasa*100000)/1000;concepto.value=c.concepto||'';inicio.value=c.fecha_inicio||'';await cargaAlcance({afil:c.numero_afiliacion,comercio:c.comercio});}
+  else{cant.value=1;}
+  if(bloqueado)[gSel,aSel,comInp,cant,precio].forEach(i=>{i.disabled=true;});
+  const body=el('div',{});
+  if(bloqueado)body.append(el('div',{class:'banner warn'},`Este convenio ya cobró ${mxn(c.monto_cobrado)}: solo puedes cambiar la sobre tasa, el concepto y la fecha de inicio. Para otro monto o alcance, cancélalo y da de alta uno nuevo.`));
+  body.append(
+    el('label',{class:'field'},'Grupo de cliente',gSel),
+    el('div',{class:'form-grid'},el('label',{class:'field'},'Afiliación',aSel),el('label',{class:'field'},'Comercio (opcional)',comInp,dl)),
+    el('div',{class:'form-grid'},el('label',{class:'field'},'Terminales vendidas',cant),el('label',{class:'field'},'Precio unitario (MXN, sin IVA)',precio)),
+    el('div',{class:'form-grid'},el('label',{class:'field'},'Sobre tasa (%) sobre la tasa pactada',tasa),el('label',{class:'field'},'Empieza a cobrar desde (opcional)',inicio)),
+    el('label',{class:'field'},'Concepto',concepto),resumen);
+  pinta();
+  const foot=el('div',{});foot.append(el('button',{class:'btn ghost',onclick:closeModal},'Cancelar'),el('button',{class:'btn',onclick:async()=>{
+    const b={id_grupo:Number(gSel.value)||0,numero_afiliacion:aSel.value||null,comercio:comInp.value.trim()||null,cantidad_terminales:Number(cant.value),precio_unitario:Number(precio.value),sobretasa:(Number(tasa.value)||0)/100,concepto:concepto.value.trim(),fecha_inicio:inicio.value||null};
+    if(!b.id_grupo){toast('Elige el grupo de cliente','err');gSel.focus();return;}
+    if(!(b.cantidad_terminales>=1)){toast('Indica cuántas terminales','err');cant.focus();return;}
+    if(!(b.precio_unitario>0)){toast('Indica el precio unitario','err');precio.focus();return;}
+    if(!(b.sobretasa>0)){toast('Indica la sobre tasa (por ejemplo 0.5)','err');tasa.focus();return;}
+    try{
+      const r=await withBusy(edita?'Guardando convenio…':'Creando convenio…',()=>api(edita?'PUT':'POST',edita?'/api/sobretasas/'+c.id:'/api/sobretasas',b));
+      closeModal();toast(edita?'Convenio '+r.folio+' actualizado':'Convenio '+r.folio+' creado: cobra desde el siguiente corte','ok');render();
+    }catch(e){toast((e.data&&e.data.mensaje)||errMsg(e),'err');}
+  }},edita?'Guardar cambios':'Crear convenio'));
+  modal(edita?'Editar convenio de sobre tasa':'Nuevo convenio de sobre tasa',body,foot);
 }
 
 /* ============================================================================

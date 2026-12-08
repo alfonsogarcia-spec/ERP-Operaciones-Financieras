@@ -107,6 +107,11 @@ async function migrate() {
     await backend.exec(fs.readFileSync(path.join(__dirname, 'schema-solicitudes.sql'), 'utf8'));
     await backend.query(`set search_path to ${SCHEMA}`);
   } catch (e) { console.warn('⚠ schema-solicitudes migrate:', e.message); }
+  // Sobre tasa por financiamiento de TPV (convenios de terminales que se recuperan en los cortes; usa cortes y grupos de POS).
+  try {
+    await backend.exec(fs.readFileSync(path.join(__dirname, 'schema-sobretasa.sql'), 'utf8'));
+    await backend.query(`set search_path to ${SCHEMA}`);
+  } catch (e) { console.warn('⚠ schema-sobretasa migrate:', e.message); }
   await seedUsuarios();
   await seedReasonCodes();
 }
