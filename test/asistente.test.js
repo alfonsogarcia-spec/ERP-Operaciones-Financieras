@@ -176,8 +176,15 @@ test('disponibilidad, roles, límites y fallas del modelo', async () => {
   const f = await arrancar(roto);
   try {
     const t = await f.turno('cli', 'quiero un sub comercio'); assert.equal(t.s, 502); assert.match(t.j.error, /no pudo responder/);
+    assert.equal(t.j.detalle, undefined, 'el cliente no ve el motivo técnico');
+    const tp = await f.turno('com', 'quiero un sub comercio'); assert.equal(tp.s, 502); assert.match(tp.j.detalle, /boom/, 'el personal sí lo ve, para diagnosticar');
     assert.equal((await f.pg.query('select count(*)::int n from sc_solicitudes')).rows[0].n, 0);
   } finally { await f.cerrar(); }
+
+  // Muse responde con error: el motivo (código y mensaje de Meta, sin la llave) y el modelo quedan en el mensaje
+  const antes = global.fetch; global.fetch = async () => ({ ok: false, status: 404, json: async () => ({ error: { code: 'model_not_found', type: 'invalid_request_error', message: 'The model does not exist' } }) });
+  try { const mp = ASIS.museProveedor({ MUSE_API_KEY: 'llave-de-prueba', MUSE_MODEL: 'muse-x' }); await assert.rejects(() => mp.llamar({ messages: [], tools: [] }), e => /404: model_not_found · invalid_request_error · The model does not exist \(modelo muse-x\)/.test(e.message) && !/llave-de-prueba/.test(e.message)); }
+  finally { global.fetch = antes; }
 
   // conversación sin fin: tope de vueltas por mensaje
   let n = 0; const terco = { nombre: 'terco', llamar: async () => ({ choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 't' + (n++), type: 'function', function: { name: 'tipos_de_solicitud', arguments: '{}' } }] } }] }) };
