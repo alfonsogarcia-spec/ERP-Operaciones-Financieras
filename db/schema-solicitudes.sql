@@ -138,3 +138,17 @@ create table if not exists sc_contacto_unidades (
   unidad_id     integer not null references sc_unidades(id) on delete cascade,
   primary key (usuario_id, id_grupo, unidad_id)
 );
+
+-- Asistente de solicitudes (IA): conversación de una persona con el asistente. El asistente solo prepara el BORRADOR (solicitud_id); no envía ni ejecuta nada.
+-- mensajes = lo que se le manda y responde el modelo (incluye las llamadas a funciones del servidor y sus resultados). Cada alta o edición queda además en sc_eventos con meta.origen = 'asistente'.
+create table if not exists sc_asistente (
+  id             serial primary key,
+  usuario        text not null,
+  id_grupo       integer,
+  solicitud_id   integer references sc_solicitudes(id) on delete set null,
+  proveedor      text,
+  mensajes       jsonb not null default '[]',
+  creado_at      timestamptz not null default now(),
+  actualizado_at timestamptz not null default now()
+);
+create index if not exists idx_sc_asistente_usuario on sc_asistente(usuario, actualizado_at desc);

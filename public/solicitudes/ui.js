@@ -5,7 +5,7 @@
    ============================================================================ */
 (function () {
 'use strict';
-const SC = { yo: null, sel: null, nuevo: null, cat: {}, lista: { q: '', estado: 'abiertas', tipo: '', id_grupo: '', vencidas: false, desde: '', hasta: '', pagina: 1 }, cliente: null };
+const SC = { yo: null, sel: null, nuevo: null, chat: null, cat: {}, lista: { q: '', estado: 'abiertas', tipo: '', id_grupo: '', vencidas: false, desde: '', hasta: '', pagina: 1 }, cliente: null };
 const call = (m, p, b) => api(m, '/api/sc' + p, b);
 const fF = iso => iso ? new Date(iso).toLocaleString('es-MX', { timeZone: 'America/Mexico_City', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
 const fFecha = iso => iso ? new Date(iso).toLocaleDateString('es-MX', { timeZone: 'America/Mexico_City', day: '2-digit', month: 'short', year: 'numeric' }) : '—';
@@ -33,7 +33,7 @@ async function catalogoDe(idGrupo) {
   return SC.cat[idGrupo];
 }
 const tipoDe = id => (SC.yo.tipos || []).find(t => t.id === id);
-function abrir(id) { SC.sel = id; SC.nuevo = null; SC.conserva = true; if (typeof VIEW !== 'undefined' && VIEW === 'sc_lista') render(); else go('sc_lista'); }
+function abrir(id) { SC.sel = id; SC.nuevo = null; SC.chat = null; SC.conserva = true; if (typeof VIEW !== 'undefined' && VIEW === 'sc_lista') render(); else go('sc_lista'); }
 function volver() { SC.sel = null; SC.nuevo = null; render(); }
 
 /* ============================ INICIO ============================ */
@@ -123,6 +123,7 @@ async function vLista(v) {
 async function vNueva(v) {
   const yo = await base();
   if (SC.nuevo) return vDetalle(v);
+  if (SC.chat) return vChat(v);
   v.innerHTML = '';
   const grupos = (yo.grupos || []).filter(g => g.portal || yo.rol === 'cliente' || yo.staff);   // el personal ve todas las unidades de negocio (grupos de cliente), tengan o no el portal activo
   let idGrupo = SC.cliente || (grupos[0] && grupos[0].id_grupo) || '';
@@ -134,13 +135,224 @@ async function vNueva(v) {
     SC.cliente = Number(sel.value || 0) || null;
   } else SC.cliente = idGrupo;
   if (!grupos.length) { v.append(nota('warn', yo.rol === 'cliente' ? 'Tu acceso al portal está desactivado. Habla con tu Ejecutivo Comercial.' : 'No hay unidades de negocio disponibles. Revisa los grupos de cliente en POS.')); return; }
+  if (yo.asistente) v.append(el('div', { class: 'panel', style: 'display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:16px 20px' },
+    polipaysito(52, 'feliz', true),
+    el('div', { style: 'flex:1 1 260px;min-width:0' }, el('div', { style: 'font-weight:600' }, 'Cuéntaselo a Polipaysito'), el('div', { class: 'req-note', style: 'margin:2px 0 0' }, 'Escribe qué necesitas con tus palabras: te pregunta lo que falte y deja el borrador listo. Tú lo revisas y lo envías.')),
+    el('button', { class: 'btn', onclick: () => { SC.chat = { conv_id: null, mensajes: [], borrador: null, id_grupo: SC.cliente || null }; render(); } }, 'Hablar con Polipaysito')));
   const g = el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px' });
   (yo.tipos || []).forEach(tp => g.append(tarjetaTipo(tp, () => iniciarNueva(tp.id))));
-  v.append(panel('¿Qué necesitas pedir?', g));
+  v.append(panel(yo.asistente ? 'O elige qué necesitas pedir' : '¿Qué necesitas pedir?', g));
+}
+
+/* ============================ POLIPAYSITO (asistente) ============================ */
+// Avatar: una tarjeta de pago con carita y antena. Estados: reposo (parpadea), pensando (mira arriba, la antena late), feliz (ojos sonrientes). Es SVG propio; para cambiarlo basta reemplazar `svgPolipaysito`.
+const svgPolipaysito = `<svg class="ps" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+  <g class="ps-cuerpo">
+    <line x1="32" y1="13" x2="32" y2="7.5" stroke="#04003A" stroke-width="2.4" stroke-linecap="round"/>
+    <circle class="ps-chispa" cx="32" cy="5.6" r="3.5" fill="#FFB84D"/>
+    <rect x="19" y="49" width="9" height="7" rx="3" fill="#04003A"/><rect x="36" y="49" width="9" height="7" rx="3" fill="#04003A"/>
+    <rect x="6" y="12" width="52" height="40" rx="12" fill="url(#scPsGrad)"/>
+    <rect x="6" y="23" width="52" height="6" fill="#04003A" opacity=".3"/>
+    <ellipse cx="14.5" cy="44.5" rx="4.2" ry="2.7" fill="#FF8FA3" opacity=".6"/><ellipse cx="49.5" cy="44.5" rx="4.2" ry="2.7" fill="#FF8FA3" opacity=".6"/>
+    <g class="ps-ojos"><ellipse cx="23.5" cy="37.5" rx="3.7" ry="4.6" fill="#fff"/><ellipse cx="40.5" cy="37.5" rx="3.7" ry="4.6" fill="#fff"/><circle class="ps-pupila" cx="24.2" cy="38.3" r="2.1" fill="#04003A"/><circle class="ps-pupila" cx="41.2" cy="38.3" r="2.1" fill="#04003A"/></g>
+    <g class="ps-feliz" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"><path d="M19.3 39 q4.2 -6 8.4 0"/><path d="M36.3 39 q4.2 -6 8.4 0"/></g>
+    <path class="ps-boca" d="M26.5 45.2 q5.5 5 11 0" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/>
+  </g></svg>`;
+function estiloPolipaysito() {
+  if (document.getElementById('scPsCss')) return;
+  document.body.insertAdjacentHTML('beforeend', '<svg id="scPsDefs" width="0" height="0" style="position:absolute" aria-hidden="true"><defs><linearGradient id="scPsGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5B9DFF"/><stop offset="1" stop-color="#2F5BE8"/></linearGradient></defs></svg>');
+  const st = document.createElement('style'); st.id = 'scPsCss';
+  st.textContent = `
+    .ps-av{display:inline-flex;flex:none;line-height:0;position:relative}.ps-av .ps{width:100%;height:100%;overflow:visible}
+    .ps-ojos{transform-box:fill-box;transform-origin:center;animation:psParpadeo 4.8s infinite}.ps-feliz{display:none}
+    .ps-av[data-estado=feliz] .ps-ojos{display:none}.ps-av[data-estado=feliz] .ps-feliz{display:inline}
+    .ps-av[data-estado=pensando] .ps-pupila{transform:translateY(-1.6px)}.ps-av[data-estado=pensando] .ps-chispa{animation:psChispa .7s ease-in-out infinite alternate}
+    .ps-cuerpo{transform-box:fill-box;transform-origin:50% 100%}.ps-boca{transform-box:fill-box;transform-origin:center}
+    .ps-av.flota .ps-cuerpo{animation:psFlota 3.4s ease-in-out infinite}
+    .ps-av[data-estado=saluda] .ps-cuerpo{animation:psSaluda 1.7s ease-in-out 1 both}
+    .ps-av[data-estado=pregunta] .ps-cuerpo{animation:psSalto 1.6s cubic-bezier(.3,.7,.4,1) infinite}.ps-av[data-estado=pregunta] .ps-chispa{animation:psChispa .35s ease-in-out infinite alternate}
+    .ps-av[data-estado=habla] .ps-cuerpo{animation:psHabla 1.1s ease-in-out infinite}.ps-av[data-estado=habla] .ps-boca{animation:psBoca .26s ease-in-out infinite alternate}
+    .ps-av[data-estado=pensando] .ps-cuerpo{animation:psPiensa 1.6s ease-in-out infinite}
+    .ps-av[data-estado=feliz] .ps-cuerpo{animation:psAlegre 1.3s ease-in-out infinite}
+    @keyframes psParpadeo{0%,91%,100%{transform:scaleY(1)}94%{transform:scaleY(.1)}}
+    @keyframes psChispa{from{fill:#FFB84D;transform:scale(1)}to{fill:#FFE08A;transform:scale(1.35)}}.ps-chispa{transform-box:fill-box;transform-origin:center}
+    @keyframes psFlota{0%,100%{transform:translateY(0) rotate(-1.5deg)}50%{transform:translateY(-4%) rotate(1.5deg)}}
+    @keyframes psSaluda{0%{transform:none}14%{transform:translateY(-14%) rotate(-13deg)}34%{transform:translateY(0) rotate(11deg)}54%{transform:translateY(-10%) rotate(-9deg)}76%{transform:translateY(0) rotate(6deg)}100%{transform:none}}
+    @keyframes psSalto{0%,58%,100%{transform:translateY(0) scale(1,1)}6%{transform:translateY(0) scale(1.1,.88)}20%{transform:translateY(-26%) scale(.94,1.08)}36%{transform:translateY(0) scale(1.1,.9)}44%{transform:translateY(-10%) scale(1,1)}52%{transform:translateY(0) scale(1.04,.96)}}
+    @keyframes psHabla{0%,100%{transform:translateY(0) rotate(0)}25%{transform:translateY(-3%) rotate(-2deg)}75%{transform:translateY(-3%) rotate(2deg)}}
+    @keyframes psBoca{from{transform:scaleY(.3)}to{transform:scaleY(1.7)}}
+    @keyframes psPiensa{0%,100%{transform:rotate(-5deg)}50%{transform:rotate(5deg) translateY(-2%)}}
+    @keyframes psAlegre{0%,100%{transform:translateY(0)}50%{transform:translateY(-7%)}}
+    .sc-chat{display:flex;flex-direction:column;padding:0;overflow:hidden;min-height:min(620px,calc(100vh - 150px));margin-bottom:56px}
+    .sc-chat-acc{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+    .sc-chat-cab{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 18px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,var(--accent-tint,rgba(47,91,232,.07)),transparent)}
+    .sc-chat-lista{flex:1;display:flex;flex-direction:column;gap:6px;padding:18px 18px 8px;overflow-y:auto;overscroll-behavior:contain;max-height:calc(100vh - 380px);min-height:240px;scroll-behavior:smooth}
+    .sc-fila{display:flex;align-items:flex-end;gap:8px;animation:scEntra .24s cubic-bezier(.2,.8,.3,1) both}.sc-fila.usuario{justify-content:flex-end}.sc-fila .ps-av{width:30px;height:30px;margin-bottom:2px}.sc-fila .hueco{width:30px;flex:none}
+    .sc-burbuja{max-width:min(620px,84%);padding:10px 14px;font-size:14px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+    .sc-fila.asistente .sc-burbuja{background:var(--glass-2);border:1px solid var(--glass-border);color:var(--ink);border-radius:18px 18px 18px 5px}
+    .sc-fila.usuario .sc-burbuja{background:linear-gradient(180deg,var(--accent-fill-hi,var(--accent)),var(--accent-fill,var(--accent)));color:var(--on-fill,#fff);border-radius:18px 18px 5px 18px;box-shadow:0 4px 14px -6px var(--accent-glow,rgba(47,91,232,.5))}
+    .sc-fila.asistente + .sc-fila.asistente .sc-burbuja{border-top-left-radius:5px}
+    .sc-puntos{display:inline-flex;gap:4px;align-items:center;height:20px}.sc-puntos i{width:7px;height:7px;border-radius:50%;background:var(--muted,#8a93a6);animation:scPunto 1.1s ease-in-out infinite}.sc-puntos i:nth-child(2){animation-delay:.15s}.sc-puntos i:nth-child(3){animation-delay:.3s}
+    @keyframes scPunto{0%,60%,100%{transform:translateY(0);opacity:.45}30%{transform:translateY(-5px);opacity:1}}
+    @keyframes scEntra{from{opacity:0;transform:translateY(10px) scale(.98)}to{opacity:1;transform:none}}
+    .sc-chat-lista:has(.sc-bienvenida){justify-content:flex-end}
+    .sc-bienvenida{display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px;padding:10px 10px 4px;animation:scEntra .3s both}.sc-bienvenida .ps-av{width:84px;height:84px}
+    .sc-pregunta{display:flex;gap:12px;align-items:flex-start;margin:8px 18px 0;padding:12px 14px 14px;border:1px solid var(--glass-border);border-radius:18px;background:var(--glass-2);animation:scEntra .28s cubic-bezier(.2,.8,.3,1) both}.sc-pregunta:empty{display:none}
+    .sc-pregunta > .ps-av{width:46px;height:46px;margin-top:4px}.sc-preg-cuerpo{flex:1;min-width:0}
+    .sc-preg-titulo{font-weight:700;font-size:14px}.sc-preg-ayuda{font-size:12px;color:var(--muted);margin:1px 0 9px}
+    .sc-opciones{display:flex;flex-wrap:wrap;gap:8px}
+    .sc-pregunta.centro{flex-direction:column;align-items:center;text-align:center;border:0;background:none;padding:2px 0 0}.sc-pregunta.centro .sc-opciones{justify-content:center}
+    .sc-pregunta .sc-chip{border:1.5px solid var(--accent);color:var(--accent);font-weight:600;background:var(--panel,#fff)}.sc-pregunta .sc-chip:hover{background:var(--accent);color:var(--on-fill,#fff)}
+    .sc-chip.on{background:var(--accent);border-color:var(--accent);color:var(--on-fill,#fff)}.sc-chip.ok{font-weight:600}
+    .sc-confirma{margin-top:10px}
+    .sc-chip{border:1px solid var(--glass-border);background:var(--glass-2);color:var(--ink);border-radius:999px;padding:7px 14px;font-size:13px;cursor:pointer;transition:transform .15s,background .15s,border-color .15s;animation:scEntra .22s both}
+    .sc-chip:hover{transform:translateY(-1px);border-color:var(--accent);background:var(--accent-tint,var(--glass-3))}.sc-chip:active{transform:scale(.97)}.sc-chip:focus-visible{outline:2px solid var(--focus,var(--accent));outline-offset:2px}
+    .sc-borrador{margin:6px 18px 0;padding:12px 16px;border:1px solid var(--glass-border);border-radius:16px;background:var(--glass-2);display:flex;align-items:center;gap:14px;flex-wrap:wrap;animation:scEntra .26s both}
+    .sc-borrador.listo{border-color:var(--ok,#16a34a);background:var(--ok-tint,rgba(22,163,74,.08))}
+    .sc-barra{height:6px;border-radius:99px;background:var(--line);overflow:hidden;margin-top:7px}.sc-barra i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--accent),var(--accent-fill-hi,var(--accent)));transition:width .5s cubic-bezier(.2,.8,.3,1)}.sc-borrador.listo .sc-barra i{background:var(--ok,#16a34a)}
+    .sc-compositor{display:flex;align-items:flex-end;gap:8px;margin:10px 18px 4px;padding:6px 6px 6px 16px;border:1px solid var(--glass-border);border-radius:24px;background:var(--glass-1,var(--panel));transition:border-color .15s,box-shadow .15s}
+    .sc-compositor:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-tint,rgba(47,91,232,.15))}
+    .sc-compositor textarea{flex:1;min-width:0;border:0;outline:0;background:transparent;resize:none;font:inherit;font-size:14px;line-height:1.45;padding:8px 0;max-height:140px;color:var(--ink);box-shadow:none}
+    .sc-enviar{flex:none;width:38px;height:38px;border-radius:50%;border:0;cursor:pointer;display:grid;place-items:center;color:var(--on-fill,#fff);background:linear-gradient(180deg,var(--accent-fill-hi,var(--accent)),var(--accent-fill,var(--accent)));transition:transform .15s,opacity .15s}
+    .sc-enviar:hover:not(:disabled){transform:scale(1.07)}.sc-enviar:disabled{opacity:.4;cursor:default}.sc-enviar:focus-visible{outline:2px solid var(--focus,var(--accent));outline-offset:2px}
+    .sc-pie{padding:0 22px 14px;font-size:11.5px;color:var(--muted)}
+    @media (max-width:640px){.sc-chat-cab{padding:12px 14px}.sc-chat-acc{flex:1 1 100%;justify-content:flex-start}.sc-chat-acc .btn{padding:5px 10px;font-size:12px}.sc-burbuja{max-width:90%}.sc-chat-lista{padding:14px 12px 6px}.sc-pregunta,.sc-borrador,.sc-compositor{margin-left:12px;margin-right:12px}.sc-borrador,.sc-compositor{padding-left:12px}.sc-pie{padding-left:16px}}
+    @media (prefers-reduced-motion:reduce){.ps-av *,.sc-fila,.sc-chip,.sc-borrador,.sc-bienvenida,.sc-puntos i,.sc-barra i{animation:none!important;transition:none!important}.sc-chat-lista{scroll-behavior:auto}}`;
+  document.head.append(st);
+}
+const polipaysito = (px, estado, flota) => { estiloPolipaysito(); const a = el('span', { class: 'ps-av' + (flota ? ' flota' : ''), 'data-estado': estado || 'reposo', style: `width:${px}px;height:${px}px`, html: svgPolipaysito }); return a; };
+const reduceMov = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const FRASES = { alta_subafiliado: 'Quiero dar de alta un sub comercio', alta_afiliacion: 'Quiero dar de alta una afiliación nueva', usuario_suite: 'Necesito un usuario en Suite', cambio_datos_sub: 'Quiero cambiar datos de un sub afiliado', cambio_condiciones: 'Quiero cambiar las condiciones de mi afiliación', cambio_clabe: 'Quiero cambiar la CLABE de mi afiliación' };
+
+// Chat: la persona conversa; Polipaysito solo prepara el borrador. Todo lo que dice el modelo se pinta como TEXTO (nunca como HTML).
+function vChat(v) {
+  const ch = SC.chat; v.innerHTML = ''; estiloPolipaysito();
+  const nueva = () => { SC.chat = { conv_id: null, mensajes: [], borrador: null, id_grupo: SC.cliente || null }; vChat(v); };
+  const lista = el('div', { class: 'sc-chat-lista', role: 'log', 'aria-live': 'polite', 'aria-label': 'Conversación con Polipaysito' });
+  const chips = el('div', { class: 'sc-pregunta' });
+  const nombre1 = String((SC.yo && SC.yo.nombre) || '').trim().split(/\s+/)[0];   // primer nombre registrado
+  const PRODUCTOS = [{ id: 'pos', texto: 'POS · Agregador de pagos', activo: true }, { id: 'cards', texto: 'Cards · Tarjetas' }, { id: 'banca', texto: 'Banca SPEI' }, { id: 'credito', texto: 'Crédito' }];
+  const pausa = ms => new Promise(ok => setTimeout(ok, reduceMov() || document.hidden ? 0 : ms));
+  const tarjeta = el('div');
+  const avCab = polipaysito(46, 'reposo', true);
+  const estadoCab = el('div', { class: 'req-note', style: 'margin:1px 0 0;display:flex;align-items:center;gap:6px' });
+  const enLinea = txt => { estadoCab.innerHTML = ''; estadoCab.append(el('i', { style: 'width:8px;height:8px;border-radius:50%;background:var(--ok,#16a34a);display:inline-block' }), txt); };
+  enLinea('En línea · versión de prueba');
+  const bajar = () => lista.scrollTo({ top: lista.scrollHeight, behavior: reduceMov() ? 'auto' : 'smooth' });
+  const fila = (rol, contenido, conAvatar) => { const f = el('div', { class: 'sc-fila ' + rol }); if (rol === 'asistente') f.append(conAvatar ? polipaysito(30, 'reposo') : el('span', { class: 'hueco' })); f.append(el('div', { class: 'sc-burbuja' }, contenido)); return f; };
+  const ultimoEsAsistente = () => { const u = lista.lastElementChild; return !!u && u.classList.contains('asistente'); };
+  const agrega = (rol, texto) => { const f = fila(rol, texto, rol === 'asistente' && !ultimoEsAsistente()); lista.append(f); bajar(); return f; };
+  // Escribe la respuesta por palabras (se siente fluida aunque llegue completa); con «reducir movimiento» aparece de una vez.
+  const escribe = (nodo, texto) => new Promise(ok => {
+    if (reduceMov() || document.hidden || texto.length < 40) { nodo.textContent = texto; return ok(); }
+    // Basado en el reloj (no en el número de ticks): dura ~1 s y, si la pestaña pasa a segundo plano, termina de una vez.
+    const partes = texto.split(/(\s+)/), dura = Math.min(1400, 350 + partes.length * 8), t0 = performance.now(); nodo.textContent = '';
+    const t = setInterval(() => {
+      const f = Math.min(1, (performance.now() - t0) / dura);
+      if (f >= 1 || document.hidden) { clearInterval(t); nodo.textContent = texto; lista.scrollTop = lista.scrollHeight; return ok(); }
+      nodo.textContent = partes.slice(0, Math.ceil(partes.length * f)).join(''); lista.scrollTop = lista.scrollHeight;
+    }, 24);
+  });
+  // Pregunta de opción múltiple: Polipaysito brinca para llamar la atención y cada opción es un botón. `multiple` = elegir varias y confirmar.
+  // p = { titulo, multiple, opciones: [{ texto, valor }], envia(valores, textos) → [texto a mandar, texto a mostrar], centro, avatar }
+  const pintaPregunta = p => {
+    chips.innerHTML = ''; chips.className = 'sc-pregunta' + (p && p.centro ? ' centro' : ''); if (!p) return;
+    const sel = new Set(), ops = el('div', { class: 'sc-opciones', role: p.multiple ? 'group' : 'radiogroup', 'aria-label': p.titulo });
+    const confirma = p.multiple ? el('button', { type: 'button', class: 'btn sc-confirma', disabled: 'true', onclick: () => { const vals = p.opciones.filter(o => sel.has(o.valor)); const [a, b] = p.envia(vals.map(o => o.valor), vals.map(o => o.texto)); mandar(a, b); } }, 'Confirmar') : null;
+    p.opciones.forEach((o, k) => {
+      const b = el('button', { type: 'button', class: 'sc-chip', style: `animation-delay:${k * 45}ms`, ...(p.multiple ? { 'aria-pressed': 'false' } : {}) }, o.texto);
+      b.addEventListener('click', () => {
+        if (!p.multiple) { const [a, t] = p.envia([o.valor], [o.texto]); return mandar(a, t); }
+        if (sel.has(o.valor)) sel.delete(o.valor); else sel.add(o.valor);
+        b.classList.toggle('on', sel.has(o.valor)); b.setAttribute('aria-pressed', String(sel.has(o.valor))); confirma.disabled = !sel.size;
+      });
+      ops.append(b);
+    });
+    const av = p.avatar === false ? null : polipaysito(46, 'pregunta');
+    if (av) chips.append(av);
+    chips.append(el('div', { class: 'sc-preg-cuerpo' }, el('div', { class: 'sc-preg-titulo' }, p.titulo), el('div', { class: 'sc-preg-ayuda' }, p.multiple ? 'Elige una o varias y pulsa «Confirmar».' : 'Toca una opción.'), ops, confirma));
+    bajar();
+  };
+  // De la pregunta pendiente del servidor (siguiente campo que falta, de opciones cerradas) a botones.
+  const preguntaDe = sig => sig && ({ titulo: sig.label, multiple: !!sig.multiple, opciones: sig.opciones.map(o => (typeof o === 'string' ? { texto: o, valor: o } : o)),
+    envia: (vals, textos) => [`${sig.label} → ${vals.join('; ')}`, textos.join(', ')] });
+  const preguntaTipos = () => ({ titulo: '¿Qué necesitas pedir?', opciones: (SC.yo.tipos || []).filter(t => FRASES[t.id]).map(t => ({ texto: t.corto, valor: t.id })), envia: vals => [FRASES[vals[0]], FRASES[vals[0]]] });
+  const preguntaProducto = centro => ({ titulo: '¿Sobre qué producto quieres trabajar?', centro, avatar: !centro, opciones: PRODUCTOS.map(p => ({ texto: p.texto, valor: p.id })), envia: vals => [vals[0], (PRODUCTOS.find(p => p.id === vals[0]) || {}).texto] });
+  const pintaTarjeta = () => {
+    tarjeta.innerHTML = ''; const b = ch.borrador; if (!b) return;
+    const av = b.avance || { llenos: 0, total: 0 }, pct = av.total ? Math.round(av.llenos / av.total * 100) : 0, errs = Object.keys(b.errores || {}).length + Object.keys(b.errores_negocio || {}).length;
+    const resto = [errs ? `${errs} dato(s) por corregir` : '', (b.docs_pendientes || []).length ? `${b.docs_pendientes.length} documento(s) por subir` : ''].filter(Boolean).join(' · ');
+    tarjeta.append(el('div', { class: 'sc-borrador' + (b.listo_para_enviar ? ' listo' : '') },
+      el('div', { style: 'flex:1 1 240px;min-width:0' },
+        el('div', { style: 'font-weight:600' }, `${b.tipo_nombre} · ${b.folio}`),
+        el('div', { class: 'req-note', style: 'margin:2px 0 0' }, b.listo_para_enviar ? '¡Listo! Revísalo y envíalo.' : `${av.llenos} de ${av.total} datos` + (resto ? ' · ' + resto : '')),
+        el('div', { class: 'sc-barra', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct), 'aria-label': 'Avance del borrador' }, el('i', { style: `width:${pct}%` }))),
+      el('button', { class: b.listo_para_enviar ? 'btn' : 'btn secondary', onclick: () => abrir(b.id) }, 'Revisar y enviar')));
+    avCab.dataset.estado = b.listo_para_enviar ? 'feliz' : 'reposo';
+  };
+  const entrada = el('textarea', { id: 'scChatTexto', rows: 1, maxlength: 2000, placeholder: 'Escríbele a Polipaysito…', 'aria-label': 'Tu mensaje' });
+  const enviar = el('button', { class: 'sc-enviar', id: 'scChatEnviar', type: 'button', 'aria-label': 'Enviar mensaje', disabled: 'true', html: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>' });
+  const ajusta = () => { entrada.style.height = 'auto'; entrada.style.height = Math.min(140, entrada.scrollHeight) + 'px'; enviar.disabled = !entrada.value.trim() || !!enviar.dataset.ocupado; };
+  let ocupado = false;
+  // Respuesta local de Polipaysito (sin modelo): puntos de «escribiendo», habla y se queda quieta.
+  async function digo(texto) {
+    const puntos = el('span', { class: 'sc-puntos', 'aria-label': 'Polipaysito está escribiendo' }, el('i'), el('i'), el('i'));
+    const f = fila('asistente', puntos, !ultimoEsAsistente()); lista.append(f); bajar(); const av = f.querySelector('.ps-av');
+    if (av) av.dataset.estado = 'pensando'; await pausa(550);
+    const b = f.querySelector('.sc-burbuja'); b.textContent = ''; if (av) av.dataset.estado = 'habla'; avCab.dataset.estado = 'habla';
+    await escribe(b, texto); if (av) av.dataset.estado = 'reposo'; avCab.dataset.estado = 'reposo'; bajar();
+  }
+  async function eligeProducto(id, vista) {
+    if (ocupado) return; ocupado = true; chips.innerHTML = '';
+    const bienv = lista.querySelector('.sc-bienvenida'); if (bienv) bienv.remove();
+    agrega('usuario', vista || id);
+    try {
+      if ((PRODUCTOS.find(p => p.id === id) || {}).activo) { await digo(`Perfecto${nombre1 ? ', ' + nombre1 : ''}: hablemos de POS. ¿Qué necesitas pedir?`); pintaPregunta(preguntaTipos()); }
+      else { await digo(`Por ahora solo tengo los procedimientos de POS${nombre1 ? ', ' + nombre1 : ''}. Cards, Banca SPEI y Crédito todavía no están disponibles aquí. ¿Trabajamos algo de POS?`); pintaPregunta(preguntaProducto(false)); }
+    } finally { ocupado = false; }
+  }
+  async function mandar(textoDirecto, vista) {
+    const texto = (textoDirecto != null ? String(textoDirecto) : entrada.value).trim(); if (!texto || ocupado) return;
+    if (!ch.conv_id && !(ch.mensajes && ch.mensajes.length) && PRODUCTOS.some(p => p.id === texto)) return eligeProducto(texto, vista);
+    ocupado = true; enviar.dataset.ocupado = '1'; entrada.value = ''; ajusta(); chips.innerHTML = '';
+    const bienv = lista.querySelector('.sc-bienvenida'); if (bienv) bienv.remove();
+    agrega('usuario', vista || texto);
+    const puntos = el('span', { class: 'sc-puntos', 'aria-label': 'Polipaysito está escribiendo' }, el('i'), el('i'), el('i'));
+    const espera = fila('asistente', puntos, !ultimoEsAsistente()); lista.append(espera); bajar();
+    avCab.dataset.estado = 'pensando'; const avEspera = espera.querySelector('.ps-av'); if (avEspera) avEspera.dataset.estado = 'pensando'; enLinea('Escribiendo…');
+    try {
+      const r = await call('POST', '/asistente/turno', { mensaje: texto, conv_id: ch.conv_id || undefined, id_grupo: ch.conv_id ? undefined : ch.id_grupo || undefined });
+      ch.conv_id = r.conv_id; ch.mensajes = r.mensajes; ch.borrador = r.borrador;
+      const burb = espera.querySelector('.sc-burbuja'); burb.textContent = ''; if (avEspera) avEspera.dataset.estado = 'reposo';
+      if (avEspera) avEspera.dataset.estado = 'habla'; avCab.dataset.estado = 'habla';
+      await escribe(burb, r.respuesta || 'Listo.'); if (avEspera) avEspera.dataset.estado = 'reposo';
+      pintaTarjeta(); pintaPregunta(preguntaDe(r.borrador && r.borrador.siguiente)); bajar();
+    } catch (e) { espera.querySelector('.sc-burbuja').textContent = 'No pude responder ahora. ' + errMsg(e); if (avEspera) avEspera.dataset.estado = 'reposo'; falla(e); }
+    finally { ocupado = false; delete enviar.dataset.ocupado; avCab.dataset.estado = ch.borrador && ch.borrador.listo_para_enviar ? 'feliz' : 'reposo'; enLinea('En línea · versión de prueba'); ajusta(); entrada.focus(); }
+  }
+  enviar.addEventListener('click', () => mandar());
+  entrada.addEventListener('input', ajusta);
+  entrada.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); mandar(); } });
+  // contenido inicial: conversación previa o bienvenida con sugerencias
+  if (ch.mensajes && ch.mensajes.length) ch.mensajes.forEach(m => { lista.append(fila(m.rol, m.texto, m.rol === 'asistente' && !ultimoEsAsistente())); });
+  else {
+    // Saluda por su nombre (el registrado en la base) moviéndose, y luego brinca para preguntar sobre qué producto quiere trabajar.
+    const avB = polipaysito(88, reduceMov() ? 'reposo' : 'saluda', true);
+    lista.append(el('div', { class: 'sc-bienvenida' }, avB, el('div', { style: 'font-size:18px;font-weight:700;margin-top:4px' }, `¡Hola${nombre1 ? ', ' + nombre1 : ''}! Soy Polipaysito`), el('div', { class: 'req-note', style: 'margin:0;max-width:440px' }, 'Te ayudo a preparar tus solicitudes: te pregunto lo que falte y dejo el borrador listo; tú lo revisas y lo envías.')));
+    pintaPregunta(preguntaProducto(true));
+    if (!reduceMov()) setTimeout(() => { if (avB.isConnected) avB.dataset.estado = 'pregunta'; }, 1800);
+  }
+  v.append(el('div', { class: 'panel sc-chat' },
+    el('div', { class: 'sc-chat-cab' }, avCab, el('div', { style: 'flex:1 1 120px;min-width:0' }, el('div', { style: 'font-weight:700;font-size:15px' }, 'Polipaysito'), estadoCab),
+      el('div', { class: 'sc-chat-acc' }, el('button', { class: 'btn ghost sm', onclick: nueva }, 'Nueva conversación'), el('button', { class: 'btn secondary sm', onclick: () => { SC.chat = null; render(); } }, 'Usar el formulario'))),
+    lista, chips, tarjeta,
+    el('div', { class: 'sc-compositor' }, entrada, enviar),
+    el('div', { class: 'sc-pie' }, 'Enter envía · Mayús + Enter salto de línea · Respuestas generadas por IA: revisa siempre el borrador. No escribas contraseñas ni claves.')));
+  pintaTarjeta(); lista.scrollTop = lista.scrollHeight; entrada.focus();
 }
 function iniciarNueva(tipoId) {
   if (!SC.cliente && SC.yo.grupos.length) SC.cliente = SC.yo.grupos[0].id_grupo;
-  SC.nuevo = { tipo: tipoId, id_grupo: SC.cliente }; SC.sel = null; SC.conserva = true;
+  SC.nuevo = { tipo: tipoId, id_grupo: SC.cliente }; SC.sel = null; SC.chat = null; SC.conserva = true;
   if (typeof VIEW !== 'undefined' && VIEW === 'sc_lista') render(); else go('sc_lista');
 }
 
