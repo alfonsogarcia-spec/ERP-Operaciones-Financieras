@@ -518,3 +518,43 @@ test('contactos de tipo account manager (uso interno): ven la unidad de negocio 
     assert.equal((await api('com2', 'GET', '/catalogo?id_grupo=8101')).s, 403);
   } finally { await cerrar(); }
 });
+
+test('validación optimizada: verificación automática en el detalle, «Validar» bloqueada para quien ejecutó y lote en «Para hoy» solo para lo limpio', async () => {
+  const { api, cerrar } = await arrancar({ sinCorreo: true });
+  try {
+    const DATOS = { afil_principal: '8100101', id_sub: 'SUB-1', tipo_mod: ['Domicilio de la sucursal'], campo: 'Domicilio', dato_actual: 'Calle 1', dato_nuevo: 'Calle 2', justificacion: 'Se mudó la sucursal' };
+    const CHECK = ['El dato es propio del sub afiliado (no es tasa ni esquema de cobro)', 'El solicitante es contacto autorizado del cliente'];
+    const A = (u, id, accion, comentario) => api(u, 'POST', `/solicitudes/${id}/accion`, { accion, comentario });
+    const hastaEjecucion = async () => { const id = (await api('cli', 'POST', '/solicitudes', { tipo: 'cambio_datos_sub', datos: DATOS })).j.id; await A('cli', id, 'enviar'); await api('com', 'PUT', `/solicitudes/${id}`, { datos_comercial: { checklist: CHECK } }); await A('com', id, 'liberar'); return id; };
+
+    // Comercial: lo que tiene su parte completa se puede liberar en lote; lo que no, no aparece como «masiva»
+    const a = (await api('cli', 'POST', '/solicitudes', { tipo: 'cambio_datos_sub', datos: DATOS })).j.id; await A('cli', a, 'enviar');
+    const b = (await api('cli', 'POST', '/solicitudes', { tipo: 'cambio_datos_sub', datos: DATOS })).j.id; await A('cli', b, 'enviar'); await api('com', 'PUT', `/solicitudes/${b}`, { datos_comercial: { checklist: CHECK } });
+    let pm = (await api('com', 'GET', '/tablero')).j.para_mi; assert.equal(pm.find(x => x.id === a).masiva, null, 'sin la verificación comercial no va en lote'); assert.equal(pm.find(x => x.id === b).masiva, 'liberar');
+    assert.equal((await A('com', b, 'liberar')).s, 200);
+    pm = (await api('op', 'GET', '/tablero')).j.para_mi; assert.equal(pm.find(x => x.id === b).masiva, 'tomar');
+    assert.equal((await api('cli', 'GET', '/tablero')).j.para_mi.every(x => !x.masiva), true, 'el cliente no tiene lote');
+
+    // Operación ejecuta: ve la verificación; con una confirmación en «No» sale en falla y no va en lote
+    const c = await hastaEjecucion(); await A('op', c, 'tomar');
+    await api('op', 'PUT', `/solicitudes/${c}`, { datos_operacion: { cambio_ejecutado: 'Sí', afil_no_afectada: 'No' } });
+    let det = (await api('op', 'GET', '/solicitudes/' + c)).j; assert.ok(det.verificacion && det.verificacion.falla >= 1, 'una confirmación en «No» es falla');
+    assert.equal((await api('cli', 'GET', '/solicitudes/' + c)).j.verificacion, null, 'el cliente no ve la verificación');
+    await api('op', 'PUT', `/solicitudes/${c}`, { datos_operacion: { afil_no_afectada: 'Sí' } });
+    det = (await api('op', 'GET', '/solicitudes/' + c)).j; assert.equal(det.verificacion.limpia, true);
+    assert.equal((await A('op', c, 'ejecutar')).s, 200);
+
+    // Validación: quien ejecutó ve «Validar» bloqueada (no falla al pulsar); Coordinación la ve y va en lote
+    const dOp = (await api('op', 'GET', '/solicitudes/' + c)).j; assert.equal(dOp.acciones.validar, undefined, 'Operación no valida (ni siquiera por rol)');
+    const dAd = (await api('ad', 'GET', '/solicitudes/' + c)).j; assert.ok(dAd.acciones.validar, 'el administrador sí ve validar');
+    const dGe = (await api('ger', 'GET', '/solicitudes/' + c)).j; assert.ok(dGe.acciones.validar && !dGe.acciones.validar.bloqueada); assert.equal(dGe.verificacion.limpia, true);
+    pm = (await api('ger', 'GET', '/tablero')).j.para_mi; assert.equal(pm.find(x => x.id === c).masiva, 'validar');
+
+    // El administrador ejecutó (único admin): «Validar» sale con aviso de autoaprobación y pide 20 caracteres
+    const e = await hastaEjecucion(); await A('ad', e, 'tomar'); await api('ad', 'PUT', `/solicitudes/${e}`, { datos_operacion: { cambio_ejecutado: 'Sí', afil_no_afectada: 'Sí' } }); await A('ad', e, 'ejecutar');
+    const dE = (await api('ad', 'GET', '/solicitudes/' + e)).j; assert.equal(dE.acciones.validar.comentario, 20); assert.match(dE.acciones.validar.autoaprobar, /autoaprobar/);
+    // Coordinación sí valida lo del admin y deja de aparecerle una vez dada su firma
+    assert.equal((await A('ger', c, 'validar')).s, 200); assert.equal((await api('ger', 'GET', '/solicitudes/' + c)).j.solicitud.estado, 'completada');
+    assert.equal((await api('ger', 'GET', '/tablero')).j.para_mi.some(x => x.id === c), false);
+  } finally { await cerrar(); }
+});

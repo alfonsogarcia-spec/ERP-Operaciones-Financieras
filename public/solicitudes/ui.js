@@ -56,9 +56,31 @@ async function vTablero(v) {
   v.append(tarjetas);
   // Para hoy
   const pm = t.para_mi || [];
-  v.append(panel(cli ? 'Necesitan tu atención' : 'Para hoy',
-    pm.length ? tableWrap(['Folio', 'Solicitud', cli ? '' : 'Cliente', 'Estado', 'Vence'], pm.map(s => { const r = [esc(s.folio), `<b>${esc(s.tipo_nombre)}</b><small class="muted" style="display:block">${esc(s.titulo || '')}</small>`, cli ? '' : esc(s.cliente || ''), chipEstado(s.estado, s.estado_nombre), s.vence_at ? `${fFecha(s.vence_at)}${s.vencida ? ' ' + badge('danger', 'Vencida') : ''}` : '—']; r._onclick = () => abrir(s.id); return r; }), { empty: '' })
-      : el('div', { class: 'empty' }, cli ? 'No tienes nada pendiente. Cuando una solicitud necesite tu información, aparecerá aquí.' : 'No tienes solicitudes por atender.')));
+  // Acciones en lote: las filas con `masiva` se pueden marcar y hacer de una vez (liberar, tomar o validar). Cada solicitud pasa por las mismas reglas de siempre; si alguna no procede, se dice cuál y por qué.
+  const hayMasiva = pm.some(s => s.masiva); const marcadas = new Set(); const barraMasiva = el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 10px' });
+  const NOMBRE_MASIVA = { liberar: 'Liberar a Operación', tomar: 'Tomar para ejecución', validar: 'Validar y completar' };
+  const pintaBarra = () => {
+    barraMasiva.innerHTML = '';
+    const posibles = pm.filter(s => s.masiva);
+    if (!posibles.length) return;
+    barraMasiva.append(el('span', { class: 'muted', style: 'font-size:12.5px' }, marcadas.size ? `${marcadas.size} marcada(s):` : 'Marca las que quieras resolver de una vez.'));
+    const porAccion = {}; posibles.filter(s => marcadas.has(s.id)).forEach(s => (porAccion[s.masiva] = porAccion[s.masiva] || []).push(s));
+    Object.entries(porAccion).forEach(([a, filas]) => barraMasiva.append(el('button', { class: 'btn sm', onclick: () => accionMasiva(a, filas) }, `${NOMBRE_MASIVA[a]} (${filas.length})`)));
+    if (!marcadas.size) barraMasiva.append(el('button', { class: 'btn ghost sm', onclick: () => { posibles.forEach(s => marcadas.add(s.id)); marcarCajas(); pintaBarra(); } }, 'Marcar todas las que se pueden'));
+    else barraMasiva.append(el('button', { class: 'btn ghost sm', onclick: () => { marcadas.clear(); marcarCajas(); pintaBarra(); } }, 'Quitar marcas'));
+  };
+  const cajas = [];
+  const marcarCajas = () => cajas.forEach(([c, id]) => { c.checked = marcadas.has(id); });
+  const celdaMarca = s => {
+    if (!s.masiva) return '';
+    const c = el('input', { type: 'checkbox', 'aria-label': `Marcar ${s.folio}` }); cajas.push([c, s.id]);
+    c.addEventListener('click', ev => { ev.stopPropagation(); c.checked ? marcadas.add(s.id) : marcadas.delete(s.id); pintaBarra(); });
+    const lab = el('label', { style: 'display:block;padding:6px 8px;cursor:pointer', title: NOMBRE_MASIVA[s.masiva] }, c); lab.addEventListener('click', ev => ev.stopPropagation()); return lab;
+  };
+  const tablaPm = pm.length ? tableWrap([...(hayMasiva ? [''] : []), 'Folio', 'Solicitud', cli ? '' : 'Cliente', 'Estado', 'Vence'], pm.map(s => { const r = [...(hayMasiva ? [celdaMarca(s)] : []), esc(s.folio), `<b>${esc(s.tipo_nombre)}</b><small class="muted" style="display:block">${esc(s.titulo || '')}</small>`, cli ? '' : esc(s.cliente || ''), chipEstado(s.estado, s.estado_nombre), s.vence_at ? `${fFecha(s.vence_at)}${s.vencida ? ' ' + badge('danger', 'Vencida') : ''}` : '—']; r._onclick = () => abrir(s.id); return r; }), { empty: '' }) : null;
+  if (hayMasiva) pintaBarra();
+  v.append(panel(cli ? 'Necesitan tu atención' : 'Para hoy', hayMasiva ? barraMasiva : null,
+    tablaPm || el('div', { class: 'empty' }, cli ? 'No tienes nada pendiente. Cuando una solicitud necesite tu información, aparecerá aquí.' : 'No tienes solicitudes por atender.')));
   if (cli) {
     for (const g of (yo.grupos || [])) {
       let cat; try { cat = await catalogoDe(g.id_grupo); } catch (_e) { continue; }
@@ -443,8 +465,13 @@ function estiloFormulario() {
 
 /* ============================ FORMULARIO (secciones y campos) ============================ */
 // Pinta las secciones de un tipo. `ctx` = { d (valores de todas las etapas), editables:Set(etapas), cat, errores, dirty:{etapa:{key:valor}} , onChange }
+// Valor que se sugiere para un campo con `sugerido_de`: el de otro campo del formulario, o 'afil:titular' = titular de la cuenta de la afiliación elegida (o su razón social).
+function valorSugerido(c, ctx) {
+  if (c.sugerido_de === 'afil:titular') { const a = (ctx.cat.afiliaciones || []).find(x => x.numero === String(ctx.d.afil_principal)); return a ? ((a.cuenta && a.cuenta.titular) || a.razon_social || '') : ''; }
+  return ctx.d[c.sugerido_de];
+}
 function formulario(tp, ctx) {
-  estiloFormulario();
+  estiloFormulario(); ctx.manual = ctx.manual || new Set();
   const cont = el('div', { class: 'sc-form' }); const refs = []; const avance = [];
   const etiquetaEtapa = { cliente: 'Cliente', comercial: 'Ejecutivo Comercial', operacion: 'Operación POS' };
   const repintar = () => refs.forEach(r => r.actualizar());
@@ -468,9 +495,22 @@ function formulario(tp, ctx) {
       const lab = el('label', {}, c.label, c.required ? el('span', { style: 'color:var(--danger,#dc2626)' }, ' *') : '');
       const cap = el('span', { class: 'req-note', style: 'margin:0', 'aria-live': 'polite' });
       const ro = !editable || (c.desde && tp.id === 'alta_subafiliado' && sec.llena === 'comercial');
-      const entrada = crearEntrada(c, ctx, ro, () => { ctx.dirty[sec.llena] = ctx.dirty[sec.llena] || {}; ctx.dirty[sec.llena][c.key] = ctx.d[c.key]; repintar(); if (ctx.onChange) ctx.onChange(); });
+      // Campos con `sugerido_de` (solo en la captura nueva): salen llenos con lo que el cliente ya dio o POS ya sabe, siguen a su origen mientras nadie los toque, y se pueden cambiar.
+      const sugiere = !!c.sugerido_de && !!ctx.alta && !ro;
+      if (sugiere && !vacio(ctx.d[c.key])) ctx.manual.add(c.key);       // lo que ya traía capturado (p. ej. al cambiar de unidad de negocio) no se pisa
+      const entrada = crearEntrada(c, ctx, ro, () => {
+        ctx.dirty[sec.llena] = ctx.dirty[sec.llena] || {}; ctx.dirty[sec.llena][c.key] = ctx.d[c.key];
+        if (sugiere) { if (vacio(ctx.d[c.key])) ctx.manual.delete(c.key); else ctx.manual.add(c.key); }
+        repintar(); if (ctx.onChange) ctx.onChange(); });
       wrap.append(lab, entrada.nodo, cap);
-      const ayuda = () => { const e = ctx.errores && ctx.errores[c.key]; cap.textContent = e || ''; cap.style.color = e ? 'var(--danger,#dc2626)' : ''; if (!e) cap.textContent = c.hint || ''; if (e) wrap.classList.add('invalid'); else wrap.classList.remove('invalid'); };
+      const ayuda = () => { const e = ctx.errores && ctx.errores[c.key]; cap.textContent = e || ''; cap.style.color = e ? 'var(--danger,#dc2626)' : '';
+        if (!e) cap.textContent = [c.hint, sugiere && !ctx.manual.has(c.key) && !vacio(ctx.d[c.key]) ? `Sugerido: ${c.sugerido_txt || 'lo ya capturado'}. Cámbialo si es otro.` : ''].filter(Boolean).join(' ');
+        if (e) wrap.classList.add('invalid'); else wrap.classList.remove('invalid'); };
+      if (sugiere) { let ult; refs.push({ actualizar() {
+        if (ctx.manual.has(c.key)) return;
+        const s = valorSugerido(c, ctx);
+        if (!vacio(s)) { ctx.d[c.key] = s; ult = s; } else if (ult !== undefined && ctx.d[c.key] === ult) { ctx.d[c.key] = ''; ult = undefined; }
+      } }); }
       refs.push({ actualizar() { wrap.style.display = visibleCampo(c, ctx.d) && !oculta && !(sec.matriz && c.enMatriz) && !c.oculto_ui && !(c.tipo === 'unidad' && !(ctx.cat.unidades || []).length) ? '' : 'none'; entrada.actualizar && entrada.actualizar(); ayuda(); wrap.classList.toggle('sc-ok', editable && !ro && !vacio(ctx.d[c.key]) && !wrap.classList.contains('invalid')); } });
       cuerpo.append(wrap);
     });
@@ -659,7 +699,11 @@ function crearEntrada(c, ctx, ro, cambio) {
   if (t === 'number') i.step = 'any'; if (t === 'number' || t === 'porcentaje') i.min = '0';
   i.value = val() == null ? '' : String(val());
   i.addEventListener('input', () => { if (t === 'rfc' || t === 'curp') i.value = i.value.toUpperCase().replace(/[^A-Z0-9Ñ&]/g, ''); if (t === 'clabe' || t === 'cp') i.value = i.value.replace(/\D/g, ''); set(t === 'number' ? (i.value === '' ? '' : Number(i.value)) : i.value); });
-  return { nodo: i };
+  // Un campo sugerido cambia solo cuando cambia su origen: se refleja en pantalla salvo que la persona esté escribiendo en él.
+  if (!c.sugerido_de) return { nodo: i };
+  const refleja = () => { const s = val() == null ? '' : String(val()); if (i.value !== s) i.value = s; };
+  i.addEventListener('blur', refleja);   // si la persona vació el campo, al salir vuelve a verse lo sugerido
+  return { nodo: i, actualizar() { if (document.activeElement !== i) refleja(); } };
 }
 
 /* ============================ DETALLE / ALTA ============================ */
@@ -687,6 +731,7 @@ async function vDetalle(v) {
     stepper(s.estado)));
   // qué sigue / qué falta
   v.append(...avisos(r, s, tp, cli));
+  if (r.verificacion) v.append(panelVerificacion(r.verificacion));
   // acciones
   const acc = el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px' });
   const hayCambios = () => Object.values(ctx.dirty).some(o => Object.keys(o).length);
@@ -701,6 +746,7 @@ async function vDetalle(v) {
   if (r.editables.length) acc.append(el('button', { class: 'btn secondary', id: 'scGuardar', onclick: async () => { if (await guardar()) render(); } }, 'Guardar cambios'));
   orden.filter(a => r.acciones[a]).forEach(a => {
     const info = r.acciones[a]; const peligro = ['rechazar', 'cancelar', 'devolver', 'devolver_comercial', 'observar'].includes(a);
+    if (info.bloqueada) { acc.append(el('button', { class: 'btn', disabled: 'true', title: info.bloqueada }, info.nombre)); return; }   // la segregación de funciones lo impide: se ve el botón, apagado y con su motivo
     acc.append(el('button', { class: 'btn ' + (peligro ? (a === 'rechazar' || a === 'cancelar' ? 'danger' : 'secondary') : ''), onclick: () => ejecutarAccion(s, a, info, guardar, cli) }, info.nombre));
   });
   v.append(acc);
@@ -728,10 +774,12 @@ function avisos(r, s, tp, cli) {
   }
   if (s.estado === 'revision_comercial' && cli) out.push(nota('', '<b>Tu Ejecutivo Comercial la está revisando.</b> Te avisaremos por correo si necesita algo.'));
   if (['operacion', 'ejecucion', 'validacion'].includes(s.estado) && cli) out.push(nota('', '<b>Tu solicitud está en proceso.</b> Te avisaremos por correo cuando quede completada.'));
-  if (s.estado === 'ejecucion' && ac.ejecutar !== undefined) { const faltan = f.operacion.map(x => x.label); out.push(nota(faltan.length ? '' : 'ok', faltan.length ? `<b>Para marcarla como ejecutada falta:</b>${lista(faltan)}` : '<b>Datos de Operación completos.</b>')); }
+  if (s.estado === 'ejecucion' && ac.ejecutar !== undefined && (f.operacion.length || !r.verificacion)) { const faltan = f.operacion.map(x => x.label); out.push(nota(faltan.length ? '' : 'ok', faltan.length ? `<b>Para marcarla como ejecutada falta:</b>${lista(faltan)}` : '<b>Datos de Operación completos.</b>')); }
   if (s.estado === 'validacion' && !cli) out.push(nota('', `<b>Validación:</b> ${s.validada_por ? 'Coordinación ya validó. ' : ''}${s.requiere_direccion ? (s.direccion_por ? 'La Dirección ya firmó.' : 'Falta la firma de la Dirección de Operaciones.') : ''}`));
   if (s.estado === 'completada') out.push(nota('ok', cli ? '<b>Tu solicitud se completó.</b> ' + resumenCompletada(s, tp) : '<b>Solicitud completada.</b> Puedes imprimir el formato oficial para el expediente.'));
   if (s.estado === 'rechazada' || s.estado === 'cancelada') out.push(nota('err', `<b>${s.estado === 'rechazada' ? 'Rechazada' : 'Cancelada'}.</b> ${esc(s.motivo || '')}`));
+  if (!cli && ac.validar && ac.validar.bloqueada) out.push(nota('warn', `<b>No puedes validar esta solicitud.</b> ${esc(ac.validar.bloqueada)} Otra persona de Coordinación o Dirección debe hacerlo.`));
+  if (!cli && ac.validar && ac.validar.autoaprobar) out.push(nota('warn', `<b>Autoaprobación.</b> ${esc(ac.validar.autoaprobar)}`));
   if (!cli && (r.alertas || []).length) out.push(nota('warn', `<b>Revisa antes de continuar:</b>${lista(r.alertas)}`));
   if (!cli && Object.keys(r.errores_negocio || {}).length) out.push(nota('err', `<b>Datos que no coinciden con POS:</b>${lista(Object.values(r.errores_negocio))}`));
   if (tp.ventana && !cli) out.push(nota('', esc(tp.ventana)));
@@ -754,6 +802,37 @@ function ejecutarAccion(s, accion, info, guardar, cli) {
   const texto = { devolver: 'Explica al cliente qué debe completar o corregir.', devolver_comercial: 'Explica qué necesita aclarar Comercial.', observar: 'Indica las observaciones que Operación debe atender.', rechazar: 'Explica por qué no procede la solicitud.', cancelar: 'Indica por qué se cancela.', validar: 'Con tu validación queda constancia de quién y cuándo.', liberar: 'Se liberará a Operación POS.', ejecutar: 'Confirma que la solicitud ya quedó ejecutada.' }[accion] || '';
   modal(info.nombre, el('div', {}, texto ? el('div', { class: 'banner' }, texto) : '', pideOpcional || necesita ? el('label', { class: 'field' }, 'Comentario', ta) : ''), el('div', {}, el('button', { class: 'btn secondary', onclick: closeModal }, 'Cancelar'), ok));
   void cli;
+}
+// Hace la misma acción en varias solicitudes, una por una y con las mismas reglas que si se hicieran sueltas (rol, estado, segregación, bitácora, avisos): al final dice cuáles no procedieron y por qué.
+function accionMasiva(accion, filas) {
+  const nombre = { liberar: 'Liberar a Operación', tomar: 'Tomar para ejecución', validar: 'Validar y completar' }[accion];
+  const texto = { liberar: 'Se liberarán a Operación POS. Las que tengan algo pendiente en su parte comercial se saltan y te digo cuáles.', tomar: 'Quedarán asignadas a ti para ejecutarlas.',
+    validar: 'Solo entran las que la comprobación automática dejó sin pendientes. Con tu validación queda constancia de quién y cuándo, en cada una.' }[accion];
+  const ta = el('textarea', { rows: 3, style: 'width:100%', placeholder: 'Comentario (opcional): se agrega a cada solicitud' });
+  const cuerpo = el('div', {}, el('div', { class: 'banner' }, texto), el('ul', { style: 'margin:8px 0 10px 18px;max-height:200px;overflow:auto' }, ...filas.map(s => el('li', {}, `${s.folio} · ${s.tipo_nombre}${s.cliente ? ' · ' + s.cliente : ''}`))), ...(accion === 'tomar' ? [] : [el('label', { class: 'field' }, 'Comentario', ta)]));
+  const ok = el('button', { class: 'btn' }, `${nombre} (${filas.length})`);
+  const cancelar = el('button', { class: 'btn secondary', onclick: closeModal }, 'Cancelar');
+  ok.addEventListener('click', async () => {
+    ok.disabled = true; cancelar.disabled = true; const bien = [], mal = [];
+    for (let i = 0; i < filas.length; i++) {
+      ok.textContent = `Procesando ${i + 1} de ${filas.length}…`; const s = filas[i];
+      try { await call('POST', `/solicitudes/${s.id}/accion`, { accion, comentario: ta.value.trim() || '' }); bien.push(s); }
+      catch (e) { const d = e.data || {}; mal.push({ s, motivo: d.faltan && d.faltan.length ? 'Falta: ' + d.faltan.map(x => x.label).join('; ') : (d.documentos && d.documentos.length ? 'Faltan documentos: ' + d.documentos.join('; ') : errMsg(e)) }); }
+    }
+    cuerpo.innerHTML = '';
+    cuerpo.append(nota(mal.length ? 'warn' : 'ok', `<b>${bien.length} de ${filas.length} listas.</b>${mal.length ? ` ${mal.length} no procedieron:` : ''}`));
+    if (mal.length) cuerpo.append(el('ul', { style: 'margin:6px 0 0 18px' }, ...mal.map(m => el('li', {}, el('b', {}, m.s.folio), ' — ' + m.motivo))));
+    ok.style.display = 'none'; cancelar.textContent = 'Cerrar'; cancelar.disabled = false; cancelar.onclick = () => { closeModal(); render(); };
+  });
+  modal(nombre, cuerpo, el('div', {}, cancelar, ok));
+}
+// Comprobación automática para quien ejecuta y valida: lo pedido contra lo ejecutado, datos completos, documentos y alertas de POS (la decisión y la firma siguen siendo de una persona).
+function panelVerificacion(ver) {
+  const ic = { ok: '✓', revisar: '!', falla: '✕', info: '·' }, col = { ok: 'var(--ok-ink)', revisar: 'var(--warn-ink,#b45309)', falla: 'var(--danger,#dc2626)', info: 'var(--muted)' };
+  const resumen = ver.falla ? `${ver.falla} por corregir` : ver.revisar ? `${ver.revisar} por revisar` : 'todo en orden';
+  return panel(`Verificación automática · ${resumen}`,
+    el('div', {}, ...ver.items.map(x => el('div', { style: 'display:flex;gap:10px;padding:4px 0;align-items:baseline' }, el('b', { style: `flex:none;width:16px;text-align:center;color:${col[x.estado]}` }, ic[x.estado]), el('span', { style: x.estado === 'info' ? 'color:var(--muted)' : '' }, x.texto)))),
+    el('div', { class: 'muted', style: 'font-size:12px;margin-top:8px' }, 'Es una ayuda para quien valida: no firma ni decide por nadie.'));
 }
 function detalleFalta(e) {
   const d = e.data || {}; const li = [];
