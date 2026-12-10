@@ -3704,18 +3704,27 @@ function filtroTx(afilFiltro, clienteFiltro, vals) {
   else if (clienteFiltro) { vals.push(clienteFiltro); extra += ' and lower(trim(cliente))=$' + vals.length; }   // grupo de cliente (mismo criterio que nrm)
   return extra;
 }
+// Cada grupo (día × cliente × afiliación) se calcula por separado, así que el periodo se procesa por TRAMOS de días completos: nunca se
+// cargan en memoria más de ~CONTABLE_TX_POR_TRAMO transacciones a la vez y el resultado es idéntico sin importar qué tan largo sea el periodo
+// (el histórico completo). Lo único que se acumula son las filas ya calculadas, una por día × cliente × afiliación.
+const CONTABLE_TX_POR_TRAMO = 40000;
+const { tramosDeDias } = require('./lib/tramos-dias.js');
 async function computeContable(desde, hasta, afilFiltro, clienteFiltro) {
   const vals = [desde, hasta];
   const extra = filtroTx(afilFiltro, clienteFiltro, vals);
-  const txs = (await db.query("select fecha_liq::text as fl, cliente, numero_afiliacion, comercio, producto, monto from transacciones where fecha_liq between $1 and $2 and upper(estatus)='APROBADO'" + extra + ' order by fecha_liq', vals)).rows;
+  const porDia = (await db.query("select fecha_liq::text as fl, count(*)::int n from transacciones where fecha_liq between $1 and $2 and upper(estatus)='APROBADO'" + extra + ' group by fecha_liq order by fecha_liq', vals)).rows;
+  const tramos = tramosDeDias(porDia, CONTABLE_TX_POR_TRAMO);
   const [params, grupos, afilGrupo, costos, afiliaciones, cuentas] = [await getParams(), await getGrupos(), await getAfilGrupo(), await getCostos(), await getAfiliaciones(), await getCuentas()];
   const grupoPorNombre = nombre => grupos.find(g => nrm(g.nombre_cliente) === nrm(nombre));
   const tasasDe = (idg, afil) => afilGrupo.find(a => String(a.id_grupo) === String(idg) && String(a.numero_afiliacion) === String(afil));
   const costosDe = afil => costos.find(c => String(c.numero_afiliacion) === String(afil));
   const razonDe = afil => { const a = afiliaciones.find(x => String(x.numero_afiliacion) === String(afil)); return a ? (a.razon_social || '') : ''; };
+  const rows = [];
+  for (const tr of tramos) {
+  const vt = [...vals]; vt[0] = tr.desde; vt[1] = tr.hasta;
+  const txs = (await db.query("select fecha_liq::text as fl, cliente, numero_afiliacion, comercio, producto, monto from transacciones where fecha_liq between $1 and $2 and upper(estatus)='APROBADO'" + extra + ' order by fecha_liq', vt)).rows;
   const groups = {};
   for (const t of txs) { const k = `${t.fl}||${t.cliente}||${t.numero_afiliacion}`; (groups[k] = groups[k] || []).push({ producto: t.producto, monto: Number(t.monto), comercio: t.comercio }); }
-  const rows = [];
   for (const k of Object.keys(groups)) {
     const sep = k.split('||'); const fl = sep[0], cliente = sep[1], afil = sep[2];
     const g = grupoPorNombre(cliente); const idGrupo = g ? g.id_grupo : null;
@@ -3736,6 +3745,7 @@ async function computeContable(desde, hasta, afilFiltro, clienteFiltro) {
       // Costos operativos y utilidad (misma definición que el corte): intercambio por producto y fee Broxel sobre lo transaccionado.
       int_tdd: r.int_tdd, int_tdc: r.int_tdc, int_amex: r.int_amex, int_int: r.int_int, broxel: r.broxel, utilidad: r.utilidad });
   }
+  }   // fin del tramo
   rows.sort((a, b) => a.fl < b.fl ? -1 : a.fl > b.fl ? 1 : (String(a.afil) < String(b.afil) ? -1 : 1));
   return rows;
 }
@@ -3762,7 +3772,6 @@ app.get('/api/contable.xlsx', auth, async (req, res) => {
 // Resumen del dashboard general: monto transaccionado, comisión pactada, IVA y monto dispersado
 // (neto), por rango de FECHA DE LIQUIDACIÓN y afiliación opcional. Usa el mismo cálculo que
 // Registro contable (computeContable) para que las cifras cuadren con contabilidad.
-const DASH_MAX_TX = 200000;   // tope de transacciones por consulta: computeContable las carga en memoria
 // Filtros del Panel (fechas de liquidación, afiliación y grupo de cliente) → valores listos para consultar, o {error:{status,body}}.
 const resultadoDe = rows => UTIL.resultadoDe(rows, E.round2);   // utilidad del ingreso (ver lib/utilidad-panel.js)
 async function panelFiltros(q, opt = {}) {
@@ -3781,10 +3790,6 @@ async function panelFiltros(q, opt = {}) {
   const grupo = idGrupo ? grupos.find(g => String(g.id_grupo) === idGrupo) : null;
   if (idGrupo && !grupo) return { error: { status: 400, body: { error: 'grupo_invalido', mensaje: 'El grupo de cliente no existe.' } } };
   const cliente = sinGrupo ? NO_IDENT : (grupo ? nrm(grupo.nombre_cliente) : '');
-  const vals = [desde, hasta];
-  const extra = filtroTx(afil, cliente, vals);
-  const n = opt.sinTope ? 0 : (await db.query("select count(*)::int n from transacciones where fecha_liq between $1 and $2 and upper(estatus)='APROBADO'" + extra, vals)).rows[0].n;   // los datos del negocio agregan en la base: no tienen ese tope
-  if (n > DASH_MAX_TX) return { error: { status: 413, body: { error: 'periodo_muy_grande', total: n, maximo: DASH_MAX_TX, mensaje: `El periodo tiene ${n} transacciones y el máximo por consulta es ${DASH_MAX_TX}. Acota las fechas o elige una afiliación o un grupo.` } } };
   return { desde, hasta, afil, sinGrupo, grupo, cliente, grupos, afilGrupo };
 }
 // ===== DATOS DEL NEGOCIO (Panel): KPIs dentro del mismo Resumen del periodo =====
