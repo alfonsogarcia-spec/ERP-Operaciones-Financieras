@@ -3735,6 +3735,8 @@ async function computeContable(desde, hasta, afilFiltro, clienteFiltro) {
       alertas: UTIL.alertasCostos({ grupo: g, tasas, costos: co, m: { tdd: r.m_tdd, tdc: r.m_tdc, amex: r.m_amex, int: r.m_int } }),
       com_tdd: r.com_tdd, iva_tdd: r.iva_com_tdd, com_tdc: r.com_tdc, iva_tdc: r.iva_com_tdc,
       com_amex: r.com_amex, iva_amex: r.iva_com_amex, com_int: r.com_int, iva_int: r.iva_com_int,
+      // Cuota por transacción y sobre tasa TPV, con su IVA. La sobre tasa se fija al hacer el corte: lo estimado no la trae.
+      com_trx: r.com_trx || 0, iva_com_trx: r.iva_com_trx || 0, sobretasa: r.sobretasa || 0, iva_sobretasa: r.iva_sobretasa || 0,
       disp, banca: r.banca, iva_banca: r.iva_banca,
       // Costos operativos y utilidad (misma definición que el corte): intercambio por producto y fee Broxel sobre lo transaccionado.
       int_tdd: r.int_tdd, int_tdc: r.int_tdc, int_amex: r.int_amex, int_int: r.int_int, broxel: r.broxel, utilidad: r.utilidad });
@@ -3749,7 +3751,7 @@ app.get('/api/contable/resumen', auth, async (req, res) => {
   const rows = await computeContable(desde, hasta);
   const S = k => E.round2(rows.reduce((a, r) => a + (r[k] || 0), 0));
   res.json({ nRows: rows.length, afiliaciones: new Set(rows.map(r => r.afil)).size, ...CC.avisos(rows),
-    totales: { com_tdd: S('com_tdd'), iva_tdd: S('iva_tdd'), com_tdc: S('com_tdc'), iva_tdc: S('iva_tdc'), com_amex: S('com_amex'), iva_amex: S('iva_amex'), com_int: S('com_int'), iva_int: S('iva_int'), disp: S('disp'), banca: S('banca'), iva_banca: S('iva_banca') } });
+    totales: Object.fromEntries(CC.CLAVES.map(k => [k, S(k)])) });
 });
 app.get('/api/contable.xlsx', auth, async (req, res) => {
   if (!dbReady(res)) return;
@@ -3992,14 +3994,7 @@ function semanasDelMes(anio, mes) {
 function nombreMes(m) { return ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'][m - 1] || ''; }
 async function computeSemanaContable(desde, hasta) {
   const rows = await computeContable(desde, hasta);
-  const S = k => E.round2(rows.reduce((a, r) => a + (r[k] || 0), 0));
-  const com_mceb   = S('com_tdd') + S('com_tdc') + S('com_amex') + S('com_int');
-  const iva_com    = S('iva_tdd') + S('iva_tdc') + S('iva_amex') + S('iva_int');
-  const banca      = S('banca');
-  const iva_banca  = S('iva_banca');
-  const disp       = S('disp');
-  const total_fact = E.round2(com_mceb + iva_com + banca + iva_banca);
-  return { com_mceb: E.round2(com_mceb), iva_com_mceb: E.round2(iva_com), banca_telematic: E.round2(banca), iva_banca: E.round2(iva_banca), disp_total: E.round2(disp), total_facturar: total_fact, n_rows: rows.length, avisos: CC.textoAvisos(CC.avisos(rows)) };
+  return { ...CC.totalesContables(rows), n_rows: rows.length, avisos: CC.textoAvisos(CC.avisos(rows)) };
 }
 function hoyISOmx() {
   const N = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Mexico_City', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
@@ -4019,7 +4014,9 @@ app.get('/api/contabilidad/mes', auth, async (req, res) => {
     const yaCerro = s.hasta < hoy;
     let totales;
     if (g) {
-      totales = { com_mceb: Number(g.com_mceb), iva_com_mceb: Number(g.iva_com_mceb), banca_telematic: Number(g.banca_telematic), iva_banca: Number(g.iva_banca), disp_total: Number(g.disp_total), total_facturar: Number(g.total_facturar), n_rows: null };
+      // Las semanas enviadas antes de sumar cuota y sobre tasa las tienen vacías: se muestran como se enviaron («—»).
+      const num = v => (v == null ? null : Number(v));
+      totales = { com_mceb: Number(g.com_mceb), iva_com_mceb: Number(g.iva_com_mceb), com_trx: num(g.com_trx), iva_com_trx: num(g.iva_com_trx), sobretasa: num(g.sobretasa), iva_sobretasa: num(g.iva_sobretasa), banca_telematic: Number(g.banca_telematic), iva_banca: Number(g.iva_banca), disp_total: Number(g.disp_total), total_facturar: Number(g.total_facturar), n_rows: null };
     } else if (yaCerro || s.desde <= hoy) {
       totales = await computeSemanaContable(s.desde, s.hasta);
     } else {
@@ -4034,12 +4031,8 @@ app.get('/api/contabilidad/mes', auth, async (req, res) => {
       enviado_por: g ? g.enviado_por : null,
     });
   }
-  const total_mes = out.reduce((s, x) => ({
-    com_mceb: s.com_mceb + (x.totales?.com_mceb || 0),
-    iva_com_mceb: s.iva_com_mceb + (x.totales?.iva_com_mceb || 0),
-    disp_total: s.disp_total + (x.totales?.disp_total || 0),
-    total_facturar: s.total_facturar + (x.totales?.total_facturar || 0),
-  }), { com_mceb: 0, iva_com_mceb: 0, disp_total: 0, total_facturar: 0 });
+  const total_mes = Object.fromEntries(['com_mceb', 'iva_com_mceb', 'com_trx', 'iva_com_trx', 'sobretasa', 'iva_sobretasa', 'disp_total', 'total_facturar']
+    .map(k => [k, E.round2(out.reduce((a, x) => a + (x.totales?.[k] || 0), 0))]));
   res.json({ anio: y, mes: m, semanas: out, total_mes });
 });
 
@@ -4055,8 +4048,8 @@ function armarInformeContableHTML({ anio, mes, semanas, esMensual }) {
   let filas;
   if (esMensual) {
     filas = [
-      ['Facturación de ' + nombreMes(mes) + ' ' + anio, '$ ' + fmt(semanas.reduce((s, x) => s + (x.totales?.com_mceb || 0) + (x.totales?.iva_com_mceb || 0), 0)) + ' MXN'],
-      ...semanas.map(x => ['SEMANA ' + x.semana, x.periodo + ' · $' + fmt((x.totales?.com_mceb || 0) + (x.totales?.iva_com_mceb || 0))]),
+      ['Facturación de ' + nombreMes(mes) + ' ' + anio, '$ ' + fmt(semanas.reduce((s, x) => s + CC.facturacionMceb(x.totales), 0)) + ' MXN'],
+      ...semanas.map(x => ['SEMANA ' + x.semana, x.periodo + ' · $' + fmt(CC.facturacionMceb(x.totales))]),
       ['Dispersión del mes', '$ ' + fmt(semanas.reduce((s, x) => s + (x.totales?.disp_total || 0), 0)) + ' MXN'],
     ];
   } else {
@@ -4065,6 +4058,10 @@ function armarInformeContableHTML({ anio, mes, semanas, esMensual }) {
       ['Semana', `SEMANA ${s.semana} · ${s.periodo}`],
       ['Comisión MCEB', '$ ' + fmt(s.totales.com_mceb) + ' MXN'],
       ['IVA comisión', '$ ' + fmt(s.totales.iva_com_mceb) + ' MXN'],
+      ['Cuota por transacción', '$ ' + fmt(s.totales.com_trx) + ' MXN'],
+      ['IVA cuota por transacción', '$ ' + fmt(s.totales.iva_com_trx) + ' MXN'],
+      ['Sobre tasa TPV', '$ ' + fmt(s.totales.sobretasa) + ' MXN'],
+      ['IVA sobre tasa', '$ ' + fmt(s.totales.iva_sobretasa) + ' MXN'],
       ['Ingreso Telematic (banca)', '$ ' + fmt(s.totales.banca_telematic) + ' MXN'],
       ['IVA banca', '$ ' + fmt(s.totales.iva_banca) + ' MXN'],
       ['Dispersión total', '$ ' + fmt(s.totales.disp_total) + ' MXN'],
@@ -4100,24 +4097,13 @@ async function armarAdjuntoContable(desde, hasta) {
   const map = new Map();
   for (const r of rowsDia) {
     const k = String(r.afil);
-    const cur = map.get(k) || { afil: r.afil, razon: r.razon, com_tdd: 0, iva_tdd: 0, com_tdc: 0, iva_tdc: 0, com_amex: 0, iva_amex: 0, com_int: 0, iva_int: 0, disp: 0, banca: 0, iva_banca: 0 };
-    cur.com_tdd += r.com_tdd; cur.iva_tdd += r.iva_tdd;
-    cur.com_tdc += r.com_tdc; cur.iva_tdc += r.iva_tdc;
-    cur.com_amex += r.com_amex; cur.iva_amex += r.iva_amex;
-    cur.com_int += r.com_int; cur.iva_int += r.iva_int;
-    cur.disp += r.disp; cur.banca += r.banca; cur.iva_banca += r.iva_banca;
+    const cur = map.get(k) || { afil: r.afil, razon: r.razon, ...Object.fromEntries(CC.CLAVES.map(c => [c, 0])) };
+    for (const c of CC.CLAVES) cur[c] += r[c] || 0;
     map.set(k, cur);
   }
   const agrupadas = [...map.values()].sort((a, b) => String(a.afil).localeCompare(String(b.afil)));
-  const rows = agrupadas.map(r => [String(r.afil), r.razon, E.round2(r.com_tdd), E.round2(r.iva_tdd), E.round2(r.com_tdc), E.round2(r.iva_tdc), E.round2(r.com_amex), E.round2(r.iva_amex), E.round2(r.com_int), E.round2(r.iva_int), E.round2(r.disp), E.round2(r.banca), E.round2(r.iva_banca)]);
-  const tot = agrupadas.reduce((s, r) => ({
-    com_tdd: s.com_tdd + r.com_tdd, iva_tdd: s.iva_tdd + r.iva_tdd,
-    com_tdc: s.com_tdc + r.com_tdc, iva_tdc: s.iva_tdc + r.iva_tdc,
-    com_amex: s.com_amex + r.com_amex, iva_amex: s.iva_amex + r.iva_amex,
-    com_int: s.com_int + r.com_int, iva_int: s.iva_int + r.iva_int,
-    disp: s.disp + r.disp, banca: s.banca + r.banca, iva_banca: s.iva_banca + r.iva_banca,
-  }), { com_tdd:0,iva_tdd:0,com_tdc:0,iva_tdc:0,com_amex:0,iva_amex:0,com_int:0,iva_int:0,disp:0,banca:0,iva_banca:0 });
-  const total = ['TOTAL', '', E.round2(tot.com_tdd), E.round2(tot.iva_tdd), E.round2(tot.com_tdc), E.round2(tot.iva_tdc), E.round2(tot.com_amex), E.round2(tot.iva_amex), E.round2(tot.com_int), E.round2(tot.iva_int), E.round2(tot.disp), E.round2(tot.banca), E.round2(tot.iva_banca)];
+  const rows = agrupadas.map(r => [String(r.afil), r.razon, ...CC.CLAVES.map(c => E.round2(r[c]))]);
+  const total = ['TOTAL', '', ...CC.CLAVES.map(c => E.round2(agrupadas.reduce((a, r) => a + r[c], 0)))];
   // Meta: rango de fechas en español.
   const MESES = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
   const fmtFechaLarga = iso => { const [y,m,d] = String(iso).split('-'); return `${Number(d)} de ${MESES[Number(m)-1]} de ${y}`; };
@@ -4141,6 +4127,10 @@ async function armarAdjuntoContable(desde, hasta) {
         { header: 'IVA AMEX', width: 13, numFmt: 'mxn' },
         { header: 'Com. Internacional', width: 15, numFmt: 'mxn' },
         { header: 'IVA Internacional', width: 15, numFmt: 'mxn' },
+        { header: 'Cuota por trx', width: 14, numFmt: 'mxn' },
+        { header: 'IVA cuota', width: 13, numFmt: 'mxn' },
+        { header: 'Sobre tasa TPV', width: 15, numFmt: 'mxn' },
+        { header: 'IVA sobre tasa', width: 14, numFmt: 'mxn' },
         { header: 'Dispersión MCEB', width: 18, numFmt: 'mxn' },
         { header: 'Banca Telematic', width: 15, numFmt: 'mxn' },
         { header: 'IVA banca', width: 13, numFmt: 'mxn' },
@@ -4181,10 +4171,10 @@ async function enviarContabilidad({ req, anio, mes, semanas, esMensual, semanaN 
   // Persistir estado
   if (!esMensual) {
     const s = semanas[0];
-    await db.query(`insert into cortes_contables(anio, mes, semana, periodo_desde, periodo_hasta, com_mceb, iva_com_mceb, banca_telematic, iva_banca, disp_total, total_facturar, estado, enviado_at, enviado_por, message_id)
-      values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'Enviado',now(),$12,$13)
-      on conflict(anio,mes,semana) do update set com_mceb=excluded.com_mceb, iva_com_mceb=excluded.iva_com_mceb, banca_telematic=excluded.banca_telematic, iva_banca=excluded.iva_banca, disp_total=excluded.disp_total, total_facturar=excluded.total_facturar, estado='Enviado', enviado_at=now(), enviado_por=excluded.enviado_por, message_id=excluded.message_id`,
-      [anio, mes, semanaN, s.desde, s.hasta, s.totales.com_mceb, s.totales.iva_com_mceb, s.totales.banca_telematic, s.totales.iva_banca, s.totales.disp_total, s.totales.total_facturar, req.user.nombre, messageId]);
+    await db.query(`insert into cortes_contables(anio, mes, semana, periodo_desde, periodo_hasta, com_mceb, iva_com_mceb, banca_telematic, iva_banca, disp_total, total_facturar, estado, enviado_at, enviado_por, message_id, com_trx, iva_com_trx, sobretasa, iva_sobretasa)
+      values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'Enviado',now(),$12,$13,$14,$15,$16,$17)
+      on conflict(anio,mes,semana) do update set com_mceb=excluded.com_mceb, iva_com_mceb=excluded.iva_com_mceb, banca_telematic=excluded.banca_telematic, iva_banca=excluded.iva_banca, disp_total=excluded.disp_total, total_facturar=excluded.total_facturar, estado='Enviado', enviado_at=now(), enviado_por=excluded.enviado_por, message_id=excluded.message_id, com_trx=excluded.com_trx, iva_com_trx=excluded.iva_com_trx, sobretasa=excluded.sobretasa, iva_sobretasa=excluded.iva_sobretasa`,
+      [anio, mes, semanaN, s.desde, s.hasta, s.totales.com_mceb, s.totales.iva_com_mceb, s.totales.banca_telematic, s.totales.iva_banca, s.totales.disp_total, s.totales.total_facturar, req.user.nombre, messageId, s.totales.com_trx, s.totales.iva_com_trx, s.totales.sobretasa, s.totales.iva_sobretasa]);
   }
   return { ok: true, enviados: dest.length, messageId };
 }

@@ -32,6 +32,17 @@ test('lote borrado y vuelto a cargar: no se cuenta dos veces', () => {
   assert.strictEqual(CC.unirFilas(guardadas, new Map(), E.prodKey)[0].calc.num_trx, 2);
 });
 
+test('cuota por transacción y sobre tasa cuentan como ingreso; la banca no es facturación de MCEB', () => {
+  const t = CC.totalesContables([
+    { com_tdd: 100, iva_tdd: 16, com_trx: 10, iva_com_trx: 1.6, sobretasa: 50, iva_sobretasa: 8, banca: 20, iva_banca: 3.2, disp: 900 },
+    { com_tdc: 1, iva_tdc: 0.16, disp: 5 },
+  ]);
+  assert.deepStrictEqual([t.com_mceb, t.iva_com_mceb, t.com_trx, t.sobretasa, t.disp_total], [101, 16.16, 10, 50, 905]);
+  assert.strictEqual(CC.facturacionMceb(t), 186.76);
+  assert.strictEqual(t.total_facturar, 209.96);
+  assert.strictEqual(CC.facturacionMceb({ com_mceb: 100, iva_com_mceb: 16, com_trx: null }), 116);
+});
+
 test('avisos: solo cuando hay algo estimado o que no cuadra', () => {
   assert.strictEqual(CC.textoAvisos(CC.avisos([{ monto: 10, n_trx: 1 }])), '');
   const a = CC.avisos([{ estimado: true, monto: 80, n_trx: 2 }, { noCuadra: true, monto: 1, n_trx: 1 }]);

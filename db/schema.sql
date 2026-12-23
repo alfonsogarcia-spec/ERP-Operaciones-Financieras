@@ -311,6 +311,11 @@ create table if not exists cortes_contables (
   creado_at         timestamptz default now(),
   unique(anio, mes, semana)
 );
+-- Cuota por transacción y sobre tasa TPV. Sin valor por defecto: vacío = semana enviada antes de incluirlos.
+alter table cortes_contables add column if not exists com_trx       numeric;
+alter table cortes_contables add column if not exists iva_com_trx   numeric;
+alter table cortes_contables add column if not exists sobretasa     numeric;
+alter table cortes_contables add column if not exists iva_sobretasa numeric;
 
 -- Destinatarios que reciben el registro contable (semanal + mensual).
 create table if not exists destinatarios_contabilidad (

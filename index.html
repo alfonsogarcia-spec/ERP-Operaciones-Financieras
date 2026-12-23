@@ -252,7 +252,7 @@
     .login-err{background:var(--danger-tint);border:1px solid var(--danger-edge);color:var(--danger-ink);font-size:var(--fs-md);padding:var(--sp-2) var(--sp-3);border-radius:var(--radius-sm);margin:6px 0 0;display:none}
     .login-err.show{display:block}
 
-    .content{flex:1;padding:30px var(--sp-10);max-width:1560px}
+    .content{flex:1;min-width:0;padding:30px var(--sp-10);max-width:1560px}
     .page-head{display:flex;justify-content:space-between;align-items:flex-start;gap:var(--sp-4);flex-wrap:wrap;margin-bottom:22px}
     .page-head h2{margin:0;font-size:var(--fs-2xl);letter-spacing:-.01em;color:var(--ink);display:flex;align-items:center;gap:10px}
     .page-head .ph-sub{font-size:var(--fs-md);color:var(--muted);margin-top:3px;font-weight:var(--fw-regular)}
@@ -3231,17 +3231,21 @@ async function vContabilidadCortes(v){
 
   // KPIs
   const tot=data.total_mes;
-  const cards=el('div',{class:'cards'});
+  const cards=el('div',{class:'cards',style:'grid-template-columns:repeat(auto-fit,minmax(240px,1fr))'});
   cards.append(el('div',{class:'card'},el('div',{class:'label'},'Comisión del mes'),el('div',{class:'value'},mxn(tot.com_mceb)),el('div',{class:'hint'},'MCEB · pactada')));
-  cards.append(el('div',{class:'card'},el('div',{class:'label'},'IVA'),el('div',{class:'value'},mxn(tot.iva_com_mceb)),el('div',{class:'hint'},'16 % s/ comisión')));
+  cards.append(el('div',{class:'card'},el('div',{class:'label'},'Cuota por transacción'),el('div',{class:'value'},mxn(tot.com_trx)),el('div',{class:'hint'},'Sin IVA')));
+  cards.append(el('div',{class:'card'},el('div',{class:'label'},'Sobre tasa TPV'),el('div',{class:'value'},mxn(tot.sobretasa)),el('div',{class:'hint'},'Sin IVA')));
+  // IVA de los tres ingresos; las semanas enviadas antes solo traen el de la comisión.
+  const ivaDe=t=>(t.iva_com_mceb||0)+(t.iva_com_trx||0)+(t.iva_sobretasa||0);
+  cards.append(el('div',{class:'card'},el('div',{class:'label'},'IVA'),el('div',{class:'value'},mxn(ivaDe(tot))),el('div',{class:'hint'},'16 % s/ comisión, cuota y sobre tasa')));
   cards.append(el('div',{class:'card'},el('div',{class:'label'},'Dispersión'),el('div',{class:'value'},mxn(tot.disp_total)),el('div',{class:'hint'},'Suma de las 4 semanas')));
-  cards.append(el('div',{class:'card'},el('div',{class:'label'},'A facturar'),el('div',{class:'value'},mxn(tot.total_facturar)),el('div',{class:'hint'},'Comisión + IVA + banca')));
+  cards.append(el('div',{class:'card'},el('div',{class:'label'},'A facturar'),el('div',{class:'value'},mxn(tot.total_facturar)),el('div',{class:'hint'},'Comisión + cuota + sobre tasa + banca, con IVA')));
   v.append(cards);
 
   // Tabla semanas
   const p=el('div',{class:'panel'});
   p.append(el('h3',{},'Cortes semanales · '+selM.options[selM.selectedIndex].text+' '+y));
-  const cabeza=['Semana','Periodo',{t:'Comisión'},{t:'IVA'},{t:'Dispersión'},'Estado',''];
+  const cabeza=['Semana','Periodo',{t:'Comisión'},{t:'Cuota trx'},{t:'Sobre tasa'},{t:'IVA'},{t:'Dispersión'},'Estado',''];
   const rows=data.semanas.map(s=>{
     const badge = s.estado==='Enviado' ? '<span class="badge ok">Enviado</span>' : s.estado==='Aún no cierra' ? '<span class="badge neutral">Aún no cierra</span>' : '<span class="badge warn">Pendiente</span>';
     const acciones = el('div',{style:'display:flex;gap:6px;justify-content:flex-end'});
@@ -3252,7 +3256,9 @@ async function vContabilidadCortes(v){
       `<div class="tt">SEMANA ${s.semana}<small>${s.enviado_at?('Enviado '+new Date(s.enviado_at).toLocaleString('es-MX')):('Cierre '+fmtISO(s.hasta))}</small></div>`,
       s.periodo,
       {num: s.totales ? mxn(s.totales.com_mceb) : '—'},
-      {num: s.totales ? mxn(s.totales.iva_com_mceb) : '—'},
+      {num: s.totales && s.totales.com_trx!=null ? mxn(s.totales.com_trx) : '—'},
+      {num: s.totales && s.totales.sobretasa!=null ? mxn(s.totales.sobretasa) : '—'},
+      {num: s.totales ? mxn(ivaDe(s.totales)) : '—'},
       {num: s.totales ? mxn(s.totales.disp_total) : '—'},
       badge, acciones
     ];
