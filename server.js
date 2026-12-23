@@ -52,6 +52,7 @@ const SB = require('./lib/sobretasa.js');
 const DN = require('./lib/datos-negocio.js');
 const DP = require('./lib/dispersion-pendiente.js');
 const DC = require('./lib/detalle-corte.js');
+const CC = require('./lib/contable-corte.js');
 const UTIL = require('./lib/utilidad-panel.js');
 const CI = require('./lib/cumplimiento-ingesta.js');
 const PLD = require('./lib/pld-alertas.js');
@@ -3675,26 +3676,48 @@ function filtroTx(afilFiltro, clienteFiltro, vals) {
 // Cada grupo (día × cliente × afiliación) se calcula por separado, así que el periodo se procesa por TRAMOS de días completos: nunca se
 // cargan en memoria más de ~CONTABLE_TX_POR_TRAMO transacciones a la vez y el resultado es idéntico sin importar qué tan largo sea el periodo
 // (el histórico completo). Lo único que se acumula son las filas ya calculadas, una por día × cliente × afiliación.
+// HISTÓRICO SIN RECALCULAR: lo que ya tiene corte sale de lo que el corte guardó; solo lo que aún no está en un corte se calcula con las
+// tasas de hoy y sale marcado `estimado` (ver lib/contable-corte.js).
 const CONTABLE_TX_POR_TRAMO = 40000;
 const { tramosDeDias } = require('./lib/tramos-dias.js');
 async function computeContable(desde, hasta, afilFiltro, clienteFiltro) {
   const vals = [desde, hasta];
   const extra = filtroTx(afilFiltro, clienteFiltro, vals);
   const porDia = (await db.query("select fecha_liq::text as fl, count(*)::int n from transacciones where fecha_liq between $1 and $2 and upper(estatus)='APROBADO'" + extra + ' group by fecha_liq order by fecha_liq', vals)).rows;
-  const tramos = tramosDeDias(porDia, CONTABLE_TX_POR_TRAMO);
   const [params, grupos, afilGrupo, costos, afiliaciones, cuentas] = [await getParams(), await getGrupos(), await getAfilGrupo(), await getCostos(), await getAfiliaciones(), await getCuentas()];
   const grupoPorNombre = nombre => grupos.find(g => nrm(g.nombre_cliente) === nrm(nombre));
+  // Lo guardado: las filas del corte vigente de cada fecha, con los mismos filtros que las ventas.
+  const vigentes = CC.cortesVigentes((await db.query('select id_corte, fecha_liq_iso::text as fli, estado, obsoleto, creado_at from cortes where fecha_liq_iso between $1 and $2', [desde, hasta])).rows);
+  const corteDe = new Map([...vigentes.values()].map(c => [c.id_corte, c]));
+  const pasaFiltro = x => (afilFiltro === NO_IDENT ? !afilGrupo.some(a => String(a.numero_afiliacion) === String(x.afil)) : !afilFiltro || String(x.afil) === String(afilFiltro))
+    && (clienteFiltro === NO_IDENT ? !grupoPorNombre(x.cliente) : !clienteFiltro || nrm(x.cliente) === clienteFiltro);
+  const guardado = new Map();   // fecha de liquidación → Map(llave → { calc, creado_at })
+  if (corteDe.size) {
+    for (const x of (await db.query('select corte_id, cliente, afil, calc from calculos where corte_id = any($1::int[])', [[...corteDe.keys()]])).rows) {
+      if (!pasaFiltro(x)) continue;
+      const c = corteDe.get(x.corte_id);
+      if (!guardado.has(c.fli)) guardado.set(c.fli, new Map());
+      guardado.get(c.fli).set(`${c.fli}||${x.cliente}||${x.afil}`, { calc: typeof x.calc === 'string' ? JSON.parse(x.calc) : x.calc, creado_at: c.creado_at });
+    }
+  }
+  // Días a procesar: los que tienen ventas y los que tienen corte (aunque sus ventas ya no estén cargadas).
+  const nPorDia = new Map(porDia.map(d => [d.fl, d.n]));
+  for (const fl of guardado.keys()) if (!nPorDia.has(fl)) nPorDia.set(fl, 0);
+  const dias = [...nPorDia].map(([fl, n]) => ({ fl, n })).sort((a, b) => (a.fl < b.fl ? -1 : 1));
+  const tramos = tramosDeDias(dias, CONTABLE_TX_POR_TRAMO);
   const tasasDe = (idg, afil) => afilGrupo.find(a => String(a.id_grupo) === String(idg) && String(a.numero_afiliacion) === String(afil));
   const costosDe = afil => costos.find(c => String(c.numero_afiliacion) === String(afil));
   const razonDe = afil => { const a = afiliaciones.find(x => String(x.numero_afiliacion) === String(afil)); return a ? (a.razon_social || '') : ''; };
   const rows = [];
   for (const tr of tramos) {
   const vt = [...vals]; vt[0] = tr.desde; vt[1] = tr.hasta;
-  const txs = (await db.query("select fecha_liq::text as fl, cliente, numero_afiliacion, comercio, producto, monto from transacciones where fecha_liq between $1 and $2 and upper(estatus)='APROBADO'" + extra + ' order by fecha_liq', vt)).rows;
-  const groups = {};
-  for (const t of txs) { const k = `${t.fl}||${t.cliente}||${t.numero_afiliacion}`; (groups[k] = groups[k] || []).push({ producto: t.producto, monto: Number(t.monto), comercio: t.comercio }); }
-  for (const k of Object.keys(groups)) {
-    const sep = k.split('||'); const fl = sep[0], cliente = sep[1], afil = sep[2];
+  const txs = (await db.query("select fecha_liq::text as fl, cliente, numero_afiliacion, comercio, producto, monto, creado_at from transacciones where fecha_liq between $1 and $2 and upper(estatus)='APROBADO'" + extra + ' order by fecha_liq', vt)).rows;
+  const vivas = new Map();
+  for (const t of txs) { const k = `${t.fl}||${t.cliente}||${t.numero_afiliacion}`; if (!vivas.has(k)) vivas.set(k, []); vivas.get(k).push({ producto: t.producto, monto: Number(t.monto), comercio: t.comercio, creado_at: t.creado_at }); }
+  const delTramo = new Map();
+  for (const [fl, filas] of guardado) if (fl >= tr.desde && fl <= tr.hasta) for (const [k, v] of filas) delTramo.set(k, v);
+  for (const fila of CC.unirFilas(delTramo, vivas, E.prodKey)) {
+    const sep = fila.llave.split('||'); const fl = sep[0], cliente = sep[1], afil = sep[2];
     const g = grupoPorNombre(cliente); const idGrupo = g ? g.id_grupo : null;
     const tasas = idGrupo ? tasasDe(idGrupo, afil) : null; const co = costosDe(afil);
     const cat = {
@@ -3702,14 +3725,17 @@ async function computeContable(desde, hasta, afilFiltro, clienteFiltro) {
       costos: co ? { int_tdd: Number(co.int_tdd), int_tdc: Number(co.int_tdc), int_amex: co.int_amex == null ? null : Number(co.int_amex), int_int: co.int_int == null ? null : Number(co.int_int), fee_broxel: co.fee_broxel == null ? null : Number(co.fee_broxel) } : {},
     };
     cat.comercios = idGrupo ? TC.comerciosDeFila(RC.cuentasDeFila(cuentas, idGrupo, afil)) : [];     // tasas propias de los comercios con CLABE (igual que el corte)
-    const r = E.calcularCompensacion(groups[k], cat, params, {});
-    const devs = groups[k].filter(x => x.monto < 0);   // devoluciones: monto en negativo (restan del monto, la comisión y el intercambio)
+    // Con corte: lo guardado (mismo importe a dispersar que el layout). Sin corte: estimado con las tasas de hoy.
+    const r = fila.calc || E.calcularCompensacion(fila.txs, cat, params, {});
+    const disp = fila.calc ? E.round2(E.round2(r.disp_dom) + E.round2(r.disp_amex)) : r.disp_total;
+    const devs = fila.txs.filter(x => x.monto < 0);   // devoluciones: monto en negativo (restan del monto, la comisión y el intercambio)
     rows.push({ fl, afil, cliente, grupo: g ? g.nombre_cliente : null, razon: razonDe(afil) || cliente, monto: r.m_tdd + r.m_tdc + r.m_amex + r.m_int, n_trx: r.num_trx,
+      estimado: !fila.calc, noCuadra: !fila.ok,
       devol_n: devs.length, devol_monto: devs.reduce((a, x) => a + x.monto, 0), com_trx_iva: r.com_trx + r.iva_com_trx,
       alertas: UTIL.alertasCostos({ grupo: g, tasas, costos: co, m: { tdd: r.m_tdd, tdc: r.m_tdc, amex: r.m_amex, int: r.m_int } }),
       com_tdd: r.com_tdd, iva_tdd: r.iva_com_tdd, com_tdc: r.com_tdc, iva_tdc: r.iva_com_tdc,
       com_amex: r.com_amex, iva_amex: r.iva_com_amex, com_int: r.com_int, iva_int: r.iva_com_int,
-      disp: r.disp_total, banca: r.banca, iva_banca: r.iva_banca,
+      disp, banca: r.banca, iva_banca: r.iva_banca,
       // Costos operativos y utilidad (misma definición que el corte): intercambio por producto y fee Broxel sobre lo transaccionado.
       int_tdd: r.int_tdd, int_tdc: r.int_tdc, int_amex: r.int_amex, int_int: r.int_int, broxel: r.broxel, utilidad: r.utilidad });
   }
@@ -3722,7 +3748,7 @@ app.get('/api/contable/resumen', auth, async (req, res) => {
   const { desde, hasta } = req.query; if (!desde || !hasta) return res.status(400).json({ error: 'rango' });
   const rows = await computeContable(desde, hasta);
   const S = k => E.round2(rows.reduce((a, r) => a + (r[k] || 0), 0));
-  res.json({ nRows: rows.length, afiliaciones: new Set(rows.map(r => r.afil)).size,
+  res.json({ nRows: rows.length, afiliaciones: new Set(rows.map(r => r.afil)).size, ...CC.avisos(rows),
     totales: { com_tdd: S('com_tdd'), iva_tdd: S('iva_tdd'), com_tdc: S('com_tdc'), iva_tdc: S('iva_tdc'), com_amex: S('com_amex'), iva_amex: S('iva_amex'), com_int: S('com_int'), iva_int: S('iva_int'), disp: S('disp'), banca: S('banca'), iva_banca: S('iva_banca') } });
 });
 app.get('/api/contable.xlsx', auth, async (req, res) => {
@@ -3842,7 +3868,7 @@ app.get('/api/dashboard/resumen', auth, async (req, res) => {
        from transacciones where fecha_liq between $1 and $2 and upper(estatus)='APROBADO'`, [desde, hasta])).rows[0];
   res.json({
     desde, hasta, afiliacion: afil === NO_IDENT ? 'ninguna' : (afil || null), grupo: sinGrupo ? 'ninguno' : (grupo ? grupo.id_grupo : null), n_trx: rows.reduce((a, r) => a + (r.n_trx || 0), 0),
-    monto, comision, iva, banca: E.round2(S('banca') + S('iva_banca')), dispersado: S('disp'),
+    monto, comision, iva, banca: E.round2(S('banca') + S('iva_banca')), dispersado: S('disp'), ...CC.avisos(rows),
     costos: resultado.costos, utilidad: resultado.utilidad, margen_pct: resultado.margen_pct, utilidad_pct_monto: resultado.utilidad_pct_monto,
     costos_incompletos: UTIL.costosIncompletos(rows).slice(0, 30),
     opciones, no_identificadas: { afiliacion: ni.afil, grupo: ni.grupo },
@@ -3923,7 +3949,7 @@ app.get('/api/dashboard/reporte.xlsx', auth, async (req, res) => {
     { header: 'IVA', width: 16, numFmt: 'mxn' },
     { header: 'Costo por transacción + IVA', width: 22, numFmt: 'mxn' },
     { header: 'Banca (Telematic) + IVA', width: 22, numFmt: 'mxn' },
-    { header: 'Monto a dispersar (antes de ajustes)', width: 26, numFmt: 'mxn' },
+    { header: 'Monto a dispersar', width: 22, numFmt: 'mxn' },
     { header: 'Devoluciones (n)', width: 15, numFmt: '#,##0' },
     { header: 'Monto devuelto', width: 17, numFmt: 'mxn' },
   ];
@@ -3944,8 +3970,8 @@ app.get('/api/dashboard/reporte.xlsx', auth, async (req, res) => {
     total: ['TOTAL', '', '', ...vals(T), lineasAfil.filter(l => l.alertas.size).length ? `${lineasAfil.filter(l => l.alertas.size).length} afiliación(es) por revisar` : 'Sí'] });
   const buf = await X.buildPolipayXLSX({
     title: 'Panel POS · Indicadores del periodo',
-    meta: `Fecha de liquidación del ${desde} al ${hasta}   ·   ${filtroTxt}   ·   Hojas: Resumen${modo !== 'afiliacion' ? ' · ' + PANEL_AGRUPAR[modo].hoja : ''} · Por afiliación   ·   Generado ${ahora} por ${req.user.nombre || '—'}`,
-    footer: 'Polipay POS Settlement · Solo transacciones aprobadas por fecha de liquidación (incluye fechas por liquidar y el día en curso); las devoluciones, con monto negativo, restan · Monto a dispersar (antes de ajustes) = monto − comisión − IVA − costo por transacción e IVA − banca e IVA; no resta financiamientos ni contracargos del corte · Utilidad operativa = ingreso por comisión (sin IVA) − costo de intercambio − costo Broxel; no incluye IVA, costo por transacción ni banca · Una afiliación con costos en 0 o sin tasas se marca «Revisar» porque su utilidad puede estar inflada · La suma de las líneas puede diferir del total por ±$0.02 de redondeo · Todas las cifras en MXN',
+    meta: `Fecha de liquidación del ${desde} al ${hasta}   ·   ${filtroTxt}   ·   Hojas: Resumen${modo !== 'afiliacion' ? ' · ' + PANEL_AGRUPAR[modo].hoja : ''} · Por afiliación   ·   Generado ${ahora} por ${req.user.nombre || '—'}${CC.textoAvisos(CC.avisos(rows)) ? '   ·   ' + CC.textoAvisos(CC.avisos(rows)) : ''}`,
+    footer: 'Polipay POS Settlement · Solo transacciones aprobadas por fecha de liquidación (incluye fechas por liquidar y el día en curso); las devoluciones, con monto negativo, restan · Las cifras salen de lo guardado en cada corte; lo que aún no está en un corte se calcula con las tasas de hoy · Monto a dispersar = el del corte, ya con retenciones, contracargos y sobre tasa ·Utilidad operativa = ingreso por comisión (sin IVA) − costo de intercambio − costo Broxel; no incluye IVA, costo por transacción ni banca · Una afiliación con costos en 0 o sin tasas se marca «Revisar» porque su utilidad puede estar inflada · La suma de las líneas puede diferir del total por ±$0.02 de redondeo · Todas las cifras en MXN',
     sheets,
   });
   await bit(req, 'reporte', `exportó indicadores del panel ${desde}..${hasta} por ${modo}${modo !== 'afiliacion' ? ' (+ hoja por afiliación)' : ''}${grupo ? ' · ' + grupo.nombre_cliente : ''}${afil && afil !== NO_IDENT ? ' · afil ' + afil : ''}`);
@@ -3973,7 +3999,7 @@ async function computeSemanaContable(desde, hasta) {
   const iva_banca  = S('iva_banca');
   const disp       = S('disp');
   const total_fact = E.round2(com_mceb + iva_com + banca + iva_banca);
-  return { com_mceb: E.round2(com_mceb), iva_com_mceb: E.round2(iva_com), banca_telematic: E.round2(banca), iva_banca: E.round2(iva_banca), disp_total: E.round2(disp), total_facturar: total_fact, n_rows: rows.length };
+  return { com_mceb: E.round2(com_mceb), iva_com_mceb: E.round2(iva_com), banca_telematic: E.round2(banca), iva_banca: E.round2(iva_banca), disp_total: E.round2(disp), total_facturar: total_fact, n_rows: rows.length, avisos: CC.textoAvisos(CC.avisos(rows)) };
 }
 function hoyISOmx() {
   const N = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Mexico_City', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
@@ -4045,6 +4071,8 @@ function armarInformeContableHTML({ anio, mes, semanas, esMensual }) {
       ['TOTAL A FACTURAR', '$ ' + fmt(s.totales.total_facturar) + ' MXN'],
     ];
   }
+  // Si algo del periodo todavía no está en un corte (o ya no cuadra), el correo lo dice.
+  for (const x of semanas) if (x.totales?.avisos) filas.push([esMensual ? 'Aviso · SEMANA ' + x.semana : 'Aviso', x.totales.avisos]);
   const filasHtml = filas.map(([k, v]) => `<tr><td width="45%" style="padding:11px 14px;border-top:1px solid ${line};font:400 13px/1.4 Montserrat,Arial,sans-serif;color:${muted}">${escapeHtml(k)}</td><td style="padding:11px 14px;border-top:1px solid ${line};font:700 13px/1.4 Montserrat,Arial,sans-serif;color:${ink}">${escapeHtml(v)}</td></tr>`).join('');
   const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${escapeHtml(subject)}</title></head>
 <body style="margin:0;padding:0;background:#EFF2F5;font-family:Montserrat,Arial,sans-serif;color:${ink}">
@@ -4098,7 +4126,7 @@ async function armarAdjuntoContable(desde, hasta) {
   const hoy = `${g('day')}/${g('month')}/${g('year')}`;
   return X.buildPolipayXLSX({
     title: 'Registro contable · Ingresos por comisión y dispersión',
-    meta: `Rango: ${fmtFechaLarga(desde)}   →   ${fmtFechaLarga(hasta)}   ·   ${agrupadas.length} afiliación(es)   ·   Generado ${hoy}`,
+    meta: `Rango: ${fmtFechaLarga(desde)}   →   ${fmtFechaLarga(hasta)}   ·   ${agrupadas.length} afiliación(es)   ·   Generado ${hoy}${CC.textoAvisos(CC.avisos(rowsDia)) ? '   ·   ' + CC.textoAvisos(CC.avisos(rowsDia)) : ''}`,
     footer: `Polipay POS Settlement · Todas las cifras en MXN   ·   Agrupado por afiliación (suma del rango)`,
     sheets: [{
       name: 'REGISTRO CONTABLE',

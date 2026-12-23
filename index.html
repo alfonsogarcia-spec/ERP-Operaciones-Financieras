@@ -1758,7 +1758,7 @@ async function vDashboard(v){
       ['Monto transaccionado',mxn(rs.monto),rs.n_trx+' transacciones aprobadas'],
       ['Comisión pactada',mxn(rs.comision),pct],
       ['IVA',mxn(rs.iva),'Sobre la comisión pactada'],
-      ['Monto a dispersar (antes de ajustes)',mxn(rs.dispersado),'Monto − comisión − IVA − banca; sin financiamientos ni contracargos'],
+      ['Monto a dispersar',mxn(rs.dispersado),rs.sin_corte_n?`Según los cortes; ${rs.sin_corte_n} venta(s) sin corte van estimadas`:'Según los cortes, ya con retenciones y contracargos'],
     ]));
     // Utilidad de mi ingreso: comisión (sin IVA) − costo de intercambio − fee Broxel, con los mismos filtros.
     if(rs.costos){
@@ -3258,6 +3258,8 @@ async function vContabilidadCortes(v){
     ];
   });
   p.append(tableWrap(cabeza,rows));
+  // Semanas con ventas que aún no están en un corte (van estimadas) o filas de corte que ya no cuadran.
+  for(const s of data.semanas) if(s.totales&&s.totales.avisos) p.append(el('div',{class:'banner warn'},`Semana ${s.semana}: ${s.totales.avisos}.`));
   v.append(p);
 
   v.append(el('div',{class:'banner',html:'<b>Automatización:</b> el sistema envía un correo el día hábil siguiente al cierre de cada semana. El día 1 de cada mes se envía además un resumen consolidado. Configura destinatarios en <b>Destinatarios · Contabilidad</b>.'}));
