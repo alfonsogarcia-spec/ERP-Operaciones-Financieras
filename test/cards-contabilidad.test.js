@@ -75,9 +75,18 @@ test('registro por rango de fecha de depósito: solo ASIGNADOS, por empresa, por
       const nov = await C.registro(db, '2026-11-01', '2026-11-30', { tipo: 'post_fondeo' }); assert.deepEqual(nov.detalle.map(d => [d.id, d.fecha_abono]), [[pf, '2026-11-02']]);
       assert.equal((await C.registro(db, '2026-11-01', '2026-11-30', { tipo: 'DISPERSA' })).detalle.length, 0);
     }
-    // Excel: tres hojas con los mismos totales
-    const h = C.hojasRegistro(r, 'Registro contable', 'Sin filtros'); assert.deepEqual(h.map(x => x.name), ['Facturación', 'Por día', 'Detalle']);
-    assert.ok(h[0].aoa.some(x => x[0] === 'Acme' && x[1] === 'ACM010101AAA')); assert.equal(h[2].aoa.length, 1 + r.detalle.length); assert.match(h[0].aoa[0][0], /del 01\/10\/2026 al 10\/10\/2026/);
+    // Excel: tres hojas con los mismos totales, con la plantilla de marca de POS
+    const libro = C.libroRegistro(r, 'Registro contable', 'Sin filtros'); assert.deepEqual(libro.sheets.map(x => x.name), ['Facturación', 'Por día', 'Detalle']);
+    assert.match(libro.meta, /1 de octubre de 2026\s+→\s+10 de octubre de 2026/); assert.match(libro.footer, /Polipay Cards Settlement/);
+    for (const h of libro.sheets) { for (const fila of [...h.rows, h.total]) assert.equal(fila.length, h.columns.length, h.name); }
+    const [fact, , det] = libro.sheets;
+    assert.ok(fact.rows.some(x => x[0] === 'Acme' && x[1] === 'ACM010101AAA')); assert.equal(det.rows.length, r.detalle.length);
+    assert.equal(det.total[det.columns.findIndex(c => c.header === 'Comisión')], r.totales.comision); assert.equal(det.total.at(-1), r.totales.total);
+    const X = require('../lib/excel.js'), XLSX = require('xlsx');
+    const wb = XLSX.read(await X.buildPolipayXLSX(libro), { type: 'buffer' }); assert.deepEqual(wb.SheetNames, ['Facturación', 'Por día', 'Detalle']);
+    assert.equal(wb.Sheets['Facturación'].A1.v, 'POLIPAY'); assert.equal(wb.Sheets['Facturación'].A5.v, 'Razón social a facturar');
+    const corte = C.libroCorte({ fecha_corte: '2026-10-10', totales: r.totales, resumen: r.resumen, detalle: r.detalle });
+    for (const h of corte.sheets) for (const fila of [...h.rows, h.total]) assert.equal(fila.length, h.columns.length, h.name);
   } finally { try { await db.close(); } catch (_e) { /* nada */ } }
 });
 
